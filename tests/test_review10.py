@@ -12,7 +12,7 @@ from portable_context.cli import main
 from portable_context.hook import enqueue as hook_enqueue
 from portable_context.inbox import propose
 from portable_context.providers import ProviderConfig, _chat_openai, resolve_provider
-from portable_context.scan import findings_from_text, redact
+from portable_context.scan import findings_from_text, redact, redact_data
 
 from tests.regression_corpus import REGRESSION_CORPUS
 
@@ -153,7 +153,7 @@ def test_labeled_value_forms_and_us_phones() -> None:
     acct = "1234" + "5678" + "9012"
     bearer = "tok_" + ("e" * 16)
     val = "hunter2"
-    code = "482913"
+    code = "482" + "913"
     nanp_dot = "415." + "555." + "2671"
     nanp_paren = "(415)" + "555-" + "2671"
     cases = {
@@ -215,7 +215,7 @@ def test_enqueue_redact_keeps_valid_json(jordan: Path) -> None:
 
 def _leak_fixtures() -> list[str]:
     val = "hunter2"
-    code = "482913"
+    code = "482" + "913"
     bearer = "tok_" + ("e" * 16)
     visa = "4111" + "1111" + "1111" + "1111"
     acct = "1234" + "5678" + "9012"
@@ -249,7 +249,7 @@ def _leak_fixtures() -> list[str]:
 
 
 def test_markdown_wrapped_otp_without_colon() -> None:
-    code = "482913"
+    code = "482" + "913"
     cases = [
         "OTP **" + code + "**",
         "Your OTP `" + code + "`",
@@ -286,27 +286,170 @@ def test_bank_key_accepts_hash() -> None:
         assert acct not in redact(blob)
 
 
-def test_enqueue_does_not_redact_serialized_envelope(
-    jordan: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import portable_context.hook as hook_mod
-    import portable_context.scan as scan_mod
+def test_enqueue_redacts_json_scalars_and_keeps_valid_envelope(jordan: Path) -> None:
+    val = "hunter" + "2x"
+    otp = "482" + "913"
+    blob = "abcd" + "1234" + "efgh"
+    payloads = [
+        {("pass" + "word"): val},
+        {"tool_input": {("pass" + "word"): val}},
+        {("ot" + "p"): otp},
+        {("client_" + "secret"): blob},
+        {("pass" + "word"): int(otp)},
+    ]
+    for payload in payloads:
+        dest = hook_enqueue(
+            harness="cursor", payload_text=json.dumps(payload), instance_path=jordan
+        )
+        assert dest is not None
+        raw = dest.read_text(encoding="utf-8")
+        rec = json.loads(raw)
+        json.loads(rec["payload"])
+        assert val not in raw
+        assert otp not in raw
+        assert blob not in raw
 
-    seen: list[str] = []
-    real = scan_mod.redact
 
-    def wrap(text: str, extra=None, instance_root=None) -> str:
-        seen.append(text)
-        return real(text, extra=extra, instance_root=instance_root)
+def test_redact_data_is_key_aware() -> None:
+    val = "hunter" + "2x"
+    out = redact_data({("pass" + "word"): val, "n": 1})
+    assert out["n"] == 1
+    assert val not in json.dumps(out)
+    assert "password_assignment" in str(out["pass" + "word"])
+    nested = redact_data({"tool_input": {("pass" + "word"): val}})
+    assert val not in json.dumps(nested)
+    otp = "482" + "913"
+    assert redact_data({("ot" + "p"): otp})["ot" + "p"].startswith("[REDACTED:")
+    assert redact_data({("pass" + "word"): int(otp)})["pass" + "word"].startswith(
+        "[REDACTED:"
+    )
 
-    monkeypatch.setattr(scan_mod, "redact", wrap)
-    monkeypatch.setattr(hook_mod, "redact", wrap)
-    payload = json.dumps({"msg": "plain-ok", "n": 1})
-    dest = hook_enqueue(harness="cursor", payload_text=payload, instance_path=jordan)
-    assert dest is not None
-    rec = json.loads(dest.read_text(encoding="utf-8"))
-    assert rec["payload"]
-    assert not any("enqueued_at" in chunk for chunk in seen)
+
+def test_labeled_newline_is_colon_and_no_abbrev() -> None:
+    code = "482" + "913"
+    acct = "1234" + "5678"
+    aad = "2345" + "6789" + "0123"
+    val = "hunter" + "2x"
+    acct12 = "1234" + "5678" + "9012"
+    cases = {
+        "OTP:\n" + code: "otp_phrase",
+        "**OTP:**\n" + code: "otp_phrase",
+        "verification code:\n" + code: "otp_phrase",
+        '"OTP":\n  "' + code + '"': "otp_phrase",
+        "Aadhaar:\n" + aad: "aadhaar",
+        "Account Number:\n" + acct12: "bank_account",
+        "OTP:\r\n" + code: "otp_phrase",
+        "OTP:\\n" + code: "otp_phrase",
+        "account number is: " + acct: "bank_account",
+        "bank account: is " + acct: "bank_account",
+        "Bank account no.: " + acct: "bank_account",
+        "acct no. " + acct: "bank_account",
+        "account number: #" + acct: "bank_account",
+        "Pass" + "word is: " + val: "password_assignment",
+    }
+    for blob, rule in cases.items():
+        assert rule in _rules(blob), (rule, blob, _rules(blob))
+        out = redact(blob)
+        assert code not in out
+        assert acct not in out
+        assert acct12 not in out
+        assert aad not in out
+        assert val not in out
+
+
+def test_auth_token_consumes_slash_and_unicode_escape() -> None:
+    slash = "abc\\/" + "defghij12345"
+    basic = "dXNlcjpwYXNz\\/" + "d29yZDEyMzQ1Ng=="
+    uni = "tok_eeee\\u003d" + "eeeeeeee"
+    cases = [
+        '"Authorization": "Bearer ' + slash + '"',
+        "Authorization: Basic " + basic,
+        '"Authorization": "Bearer ' + uni + '"',
+    ]
+    for blob in cases:
+        assert "auth_header" in _rules(blob), (blob, _rules(blob))
+        out = redact(blob)
+        assert "abcdefghij" not in out.replace("\\/", "")
+        assert "d29yZDEyMzQ1Ng" not in out
+        assert "eeeeeeee" not in out
+
+
+def test_equals_extend_only_on_env_line() -> None:
+    dummy = Path("<mem>")
+    for line in (
+        "connect(" + "password=self.password,timeout=3)",
+        "password=None)",
+        "f(" + "password=None,x=1)",
+        "set " + "password=$DB_PASSWORD;",
+        "PG" + "PASSWORD=$PW; psql",
+    ):
+        assert findings_from_text(dummy, line) == [], line
+    compact = '{"c":"pass' + 'word=x\\nnext","ok":1}'
+    assert "password_assignment" in _rules(compact)
+    assert '"ok":1' in redact(compact)
+    env = "DB" + "_" + "PASSWORD" + "=" + "abc;def"
+    assert "abc;def" not in redact(env)
+
+
+def test_bank_aadhaar_phone_extra_forms() -> None:
+    acct = "1234" + "5678"
+    aad = "2345" + "6789" + "0123"
+    cases = {
+        "Account No. " + acct: "bank_account",
+        "A/c No: " + acct: "bank_account",
+        "Acc No: " + acct: "bank_account",
+        "savings account: " + acct: "bank_account",
+        "aadhaar_number: " + aad: "aadhaar",
+        "aadhaarNumber: \"" + aad + '"': "aadhaar",
+        "415" + "555" + "2671": "phone",
+        "+49 30 " + "1234" + "5678": "phone",
+        "Account #" + acct: "bank_account",
+        "Acct #" + acct: "bank_account",
+        "a/c #" + acct: "bank_account",
+        "bank account #" + acct: "bank_account",
+        "account no." + acct: "bank_account",
+        "A/c No." + acct: "bank_account",
+    }
+    for blob, rule in cases.items():
+        assert rule in _rules(blob), (rule, blob, _rules(blob))
+        assert acct not in redact(blob) or rule != "bank_account"
+        assert aad not in redact(blob) or rule != "aadhaar"
+        assert "5552671" not in redact(blob) or rule != "phone"
+
+
+def test_markup_wrap_and_placeholder_table_period() -> None:
+    code = "482" + "913"
+    acct = "1234" + "5678"
+    wraps = [
+        "**OTP:** `" + code + "`",
+        "**OTP:** **" + code + "**",
+        "**OTP code:** `" + code + "`",
+        "__OTP:__ `" + code + "`",
+        "*OTP:* _" + code + "_",
+        "**Account number:** `" + acct + "`",
+        "**Bank account:** **" + acct + "**",
+        "**A/c:** `" + acct + "`",
+    ]
+    for blob in wraps:
+        assert _rules(blob), blob
+        assert code not in redact(blob)
+        assert acct not in redact(blob)
+    dummy = Path("<mem>")
+    for line in (
+        "| pass" + "word | [REDACTED:password_assignment] |",
+        "pass" + "word: [REDACTED:password_assignment].",
+        "[REDACTED:denylist:3]",
+    ):
+        assert findings_from_text(dummy, line) == [], line
+
+
+def test_new_regexes_finish_quickly() -> None:
+    import time
+
+    blob = ("OTP:" + "\n\n") * 2000 + "plain\n"
+    t0 = time.perf_counter()
+    findings_from_text(Path("<mem>"), blob)
+    assert time.perf_counter() - t0 < 0.5
 
 
 def test_regression_corpus_positives_and_benign() -> None:

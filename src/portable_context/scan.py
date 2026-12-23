@@ -53,7 +53,12 @@ _B = r"(?:(?<=\\[nrt])|\b)"
 _BA = r"(?:(?<=\\[nrt])|(?<![A-Za-z0-9]))"
 _ASSIGN_QUOT = r'(?:\\"|\\\'|"|\')'
 _NAME_SEGS = r"(?:[A-Za-z0-9]+[_-]){0,6}[A-Za-z0-9]{0,16}"
-_ASSIGN_SEP_CORE = r"=>|:=|==|[:=]|[ \t]-[ \t]|(?<![A-Za-z])is(?![A-Za-z])"
+# Longer forms first so `is:` wins over `is` / `:`.
+_ASSIGN_SEP_CORE = (
+    r"is:|: is|=>|:=|==|[:=]|[ \t]-[ \t]|(?<![A-Za-z])is(?![A-Za-z])"
+)
+# At most two newlines (real or JSON-escaped) around a separator.
+_SEP_GAP = r"(?:[ \t]{0,8}(?:\r\n|\n|\r|\\n)[ \t]{0,8}){0,2}[ \t]{0,10}"
 _ASSIGN_KEY = (
     r"password|passwd|pwd|"
     r"(?<=[_-])pass(?![A-Za-z])|"
@@ -63,20 +68,28 @@ _ASSIGN_KEY = (
     r"secret"
 )
 _BANK_KEY = (
-    r"bank[ _-]?account(?:[ _-]?(?:number|#))?"
-    r"|acct(?:ount)?(?:[ _-]?(?:number|no|#))?"
-    r"|account[ _-]?(?:number|no|#)"
+    r"bank[ _-]?account(?:[ _-]?(?:number|no\.?|#))?"
+    r"|savings[ _-]?account"
+    r"|acct(?:ount)?(?:[ _-]?(?:number|no\.?|#))?"
+    r"|acc(?![a-z])(?:[ _-]?(?:number|no\.?|#))?"
+    r"|a\s*/\s*c(?:[ _-]?(?:number|no\.?|#))?"
+    r"|account[ _-]?(?:number|no\.?|#)"
     r"|accountNumber"
 )
 _OTP_KEY = (
     r"(?:(?:your|my)\s+){0,1}(?:one[ -]?time (?:password|passcode|code)|"
-    r"onetime (?:password|passcode|code)|otp(?:_code)?|login_otp|"
+    r"onetime (?:password|passcode|code)|otp(?:[ _-]?code)?|login_otp|"
     r"verification code|verify(?:ification)? code)"
 )
-_AADHAAR_KEY = r"aadha?ar|uidai"
+_AADHAAR_KEY = r"aadha?ar(?:[ _-]?number)?|aadhaarNumber|uidai"
 _PAN_KEY = r"pan(?:[ _-]?(?:number|no|card))?"
 _AUTH_KEY = r"authorization"
-_REDACTED_PLACEHOLDER_RE = re.compile(r"^\[REDACTED:[a-z0-9_]+\]$")
+_REDACTED_PLACEHOLDER_RE = re.compile(
+    r"^\[REDACTED:[a-z0-9_]+(?::[a-z0-9_]+)*\]$"
+)
+_ENV_LINE_LEAD = re.compile(r"^[ \t]*(?:export[ \t]+)?$")
+# Stop header tokens at JSON \" \n \r \t; consume \/ and \uXXXX.
+_AUTH_TOK = r"(?:\\/|\\u[0-9A-Fa-f]{4}|[^\"'\s\\]){8,}"
 
 
 def _labeled_prefix(key_alt: str, extra_sep: str = "") -> str:
@@ -94,7 +107,7 @@ def _labeled_prefix(key_alt: str, extra_sep: str = "") -> str:
             r"(?:(?P<table>(?:^|(?<=\n))[ \t]*\|[ \t]*)|",
             _BA,
             r")",
-            r"(?P<lq>",
+            r"(?:",
             _ASSIGN_QUOT,
             r")?",
             _MK,
@@ -104,13 +117,18 @@ def _labeled_prefix(key_alt: str, extra_sep: str = "") -> str:
             key_alt,
             r"))",
             _MK,
-            r"(?P<rq>",
+            r"(?:",
             _ASSIGN_QUOT,
             r")?",
             r"\]?",
-            r"(?(table)[ \t]*\|[ \t]*|[ \t]{0,10}(?P<sep>",
+            r"(?(table)[ \t]*\|[ \t]*|",
+            _SEP_GAP,
+            r"(?P<sep>",
             seps,
-            r")[ \t]{0,10})",
+            r")",
+            _MK,
+            _SEP_GAP,
+            r")",
             _MK,
             r"[ \t]{0,10}",
         ]
@@ -154,7 +172,7 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             + r"(?:"
             + _ASSIGN_QUOT
             + r")?"
-            + r"\d{4,8}\b"
+            + r"\d{4,8}(?!\d)"
             + _MK
         ),
     ),
@@ -208,11 +226,13 @@ ASSET_AT_RE = re.compile(r"(?i)@\d+x\.(?:png|jpe?g|webp|svg|gif)$")
 PHONE_RE = re.compile(
     r"(?:"
     r"(?:(?<!\d)\+?[1-9]\d{0,2}[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?\d{3}[-.\s]\d{4})(?!\d)"
+    r"|(?<!\d)(?:\+?1[-.\s]?)?[2-9]\d{2}[2-9]\d{6}(?!\d)"
     r"|(?<!\d)\(?\+91\)?[\s.-]*\(?[6-9]\d{4}\)?[\s.-]*\d{5}(?!\d)"
     r"|(?<!\d)\+91[\s-]?[6-9]\d{9}(?!\d)"
     r"|(?<!\d)91[\s-]?[6-9]\d{4}[\s-]?\d{5}(?!\d)"
     r"|(?<!\d)(?:\+91[\s.-]*)?[6-9]\d{2}[\s.-]\d{3}[\s.-]\d{4}(?!\d)"
     r"|(?<!\d)\+[1-9]\d{0,2}[-.\s]*\(?0?\)?[-.\s]*\d{1,4}(?:[-.\s]+\d{2,4}){2,4}(?!\d)"
+    r"|(?<!\d)\+[1-9]\d{0,2}(?:[-.\s]+\d{2,12}){2,4}(?!\d)"
     r"|(?<!\d)\+[1-9]\d{6,14}(?!\d)"
     r"|(?<!\d)0?[6-9]\d{4}[\s-]\d{5}(?!\d)"
     r"|(?<!\d)0?[6-9]\d{9}(?!\d)"
@@ -257,7 +277,7 @@ PASSWORD_KEY_LINE_RE = re.compile(
     "".join(
         [
             r"(?im)(?:^|(?<=[\s{,;]))(?P<indent>[ \t]{0,16})(?:-[ \t]{0,16})?",
-            r"(?P<lq>",
+            r"(?:",
             _ASSIGN_QUOT,
             r")?",
             _MK,
@@ -267,11 +287,11 @@ PASSWORD_KEY_LINE_RE = re.compile(
             _ASSIGN_KEY,
             r"))",
             _MK,
-            r"(?P<rq>",
+            r"(?:",
             _ASSIGN_QUOT,
             r")?",
             r"(?:",
-            r"[ \t]{0,10}(?P<colon>:=|:)[ \t]{0,10}(?P<block>[|>][-+]?)?",
+            r"[ \t]{0,10}(?::=|:)[ \t]{0,10}(?P<block>[|>][-+]?)?",
             r"|[ \t]{0,10}(?P<eq>==|=)[ \t]{0,10}",
             r")",
             r"[ \t]{0,10}$",
@@ -291,7 +311,9 @@ AUTH_HEADER_RE = re.compile(
     + _ASSIGN_QUOT
     + r")?"
     + r"(?:bearer|basic)[ \t]+"
-    + r"(?P<tok>[^\"'\s\\]{8,})"
+    + r"(?P<tok>"
+    + _AUTH_TOK
+    + r")"
     + r"(?:"
     + _ASSIGN_QUOT
     + r")?"
@@ -299,19 +321,22 @@ AUTH_HEADER_RE = re.compile(
 # Isolated Bearer/Basic values (JSON field after key split): "Bearer <t>".
 AUTH_BEARER_VALUE_RE = re.compile(
     r"(?i)(?:^|(?<=[\s,;:\"']))(?:bearer|basic)[ \t]+"
-    r"(?P<tok>(?=[A-Za-z0-9._+\-/=]{8,})"
-    r"[A-Za-z0-9._+\-/=]*[0-9_/=-][A-Za-z0-9._+\-/=]*)"
+    r"(?P<tok>(?="
+    + _AUTH_TOK
+    + r")(?:\\/|\\u[0-9A-Fa-f]{4}|[A-Za-z0-9._+\-/=])*"
+    r"(?:[0-9_/=-]|\\/|\\u[0-9A-Fa-f]{4})"
+    r"(?:\\/|\\u[0-9A-Fa-f]{4}|[A-Za-z0-9._+\-/=])*)"
 )
 PASSWORD_FLAG_RE = re.compile(
     r"(?i)--(?:password|passwd|pwd)(?:[ \t]+|=)(?P<uval>" + _UVAL + r")"
 )
 BANK_ACCOUNT_RE = re.compile(
     r"(?i)"
-    + _labeled_prefix(_BANK_KEY, extra_sep=r"|[ \t]+|")
+    + _labeled_prefix(_BANK_KEY, extra_sep=r"|#|no\.|[ \t]+|")
     + r"(?:"
     + _ASSIGN_QUOT
     + r")?"
-    + r"(?<!\d)(?P<acct>\d{8,18})(?!\d)"
+    + r"#?(?<!\d)(?P<acct>\d{8,18})(?!\d)"
 )
 _CARD_GAP_RE = re.compile(r"[ -]+")
 # ISO-shaped dates so card Luhn runs skip YYYY-MM-DD / DD/MM/YYYY groups.
@@ -651,10 +676,6 @@ def decode_bytes(data: bytes) -> str:
     return decode_candidates(data)[0]
 
 
-def _line_no(text: str, index: int) -> int:
-    return text[:index].count("\n") + 1
-
-
 def is_example_email(email: str) -> bool:
     lowered = email.lower()
     host = lowered.rsplit("@", 1)[-1]
@@ -703,9 +724,12 @@ def _is_placeholder_secret(value: str) -> bool:
     if not inner:
         # Markup-only (``**``, ``*``) is not a placeholder; empty is.
         return not (raw and raw != inner)
-    # Entire value only — never a substring test. Trailing secrets after a
-    # placeholder (``[REDACTED:x]stillsecret``) must still flag.
-    if _REDACTED_PLACEHOLDER_RE.fullmatch(inner) is not None:
+    # Entire value only — never a substring test. A lone trailing `|` or `.`
+    # after a full placeholder is still the placeholder; `(rotated)` is not.
+    candidate = inner
+    if candidate.endswith("|") or candidate.endswith("."):
+        candidate = candidate.rstrip("|.").strip()
+    if _REDACTED_PLACEHOLDER_RE.fullmatch(candidate) is not None:
         return True
     if inner.startswith("<") and inner.endswith(">"):
         return True
@@ -734,7 +758,7 @@ def _is_skipped_password_value(
         return True
     if VAR_REF_RE.fullmatch(inner):
         return True
-    if fullkey == "PWD":
+    if fullkey == ("PWD"):
         return sep == "=" and bool(_PWD_PATH_VAR.match(inner))
     if not quoted and _is_pure_env_lookup(inner):
         return True
@@ -743,6 +767,8 @@ def _is_skipped_password_value(
     if inner.lower() in SCHEMA_WORDS:
         return True
     if _BLOCK_INDICATOR_RE.fullmatch(inner):
+        return True
+    if _MAPPING_CHILD_RE.match(inner):
         return True
     return False
 
@@ -784,6 +810,8 @@ def _trim_trailing_delims(value: str) -> str:
     if value.endswith("}") and "{" not in value:
         value = value[:-1]
     if value.endswith("]") and "[" not in value:
+        value = value[:-1]
+    if value.endswith(")") and "(" not in value:
         value = value[:-1]
     return value
 
@@ -837,16 +865,27 @@ def _password_token(match: re.Match[str], text: str | None = None) -> tuple[str,
     if uval is not None:
         # .env-style KEY=value: take the value to whitespace so `abc;def` is kept.
         sep = match.groupdict().get("sep") or ""
-        if text is not None and sep == "=":
-            start = match.start("uval")
-            i = match.end("uval")
-            n = len(text)
-            while i < n and text[i] not in " \t\r\n":
-                i += 1
-            uval = text[start:i]
-            end = i
         trimmed = _trim_trailing_delims(uval)
-        end -= len(uval) - len(trimmed)
+        fullkey = match.groupdict().get("fullkey") or ""
+        if (
+            text is not None
+            and sep == "="
+            and not _is_skipped_password_value(
+                trimmed, fullkey=fullkey, quoted=False, sep=sep
+            )
+        ):
+            line_start = text.rfind("\n", 0, match.start()) + 1
+            lead = text[line_start : match.start()]
+            if _ENV_LINE_LEAD.fullmatch(lead) is not None:
+                start = match.start("uval")
+                i = match.end("uval")
+                n = len(text)
+                while i < n and text[i] not in " \t\r\n":
+                    i += 1
+                uval = text[start:i]
+                end = i
+                trimmed = _trim_trailing_delims(uval)
+        end -= len(uval) - len(trimmed) if uval is not None else 0
         return trimmed, False, end
     return "", False, end
 
@@ -983,6 +1022,11 @@ def _collect_spans(
             if _shannon(token) >= 4.0 and len(token) >= 24:
                 add(match.start(), match.end(), "high_entropy_secret")
         for match in PASSWORD_ASSIGN_RE.finditer(piece):
+            raw = match.group(0)
+            if "\n" in raw or "\\n" in raw:
+                line_start = piece.rfind("\n", 0, match.start()) + 1
+                if _PY_CTRL_LINE.match(piece[line_start:]):
+                    continue
             token, quoted, end = _password_token(match, piece)
             fullkey = match.group("fullkey")
             sep = match.groupdict().get("sep") or ":"
@@ -1304,16 +1348,29 @@ def redact_data(
     *,
     extra: list[re.Pattern[str]] | None = None,
     instance_root: Path | None = None,
+    key: str | None = None,
 ) -> Any:
-    """Redact strings inside JSON/YAML structures before serialising."""
+    """Redact scalars inside JSON/YAML using the parent key as a label."""
     if extra is None:
         extra = load_extra_patterns(instance_root)
+    if isinstance(obj, dict):
+        return {
+            k: redact_data(v, extra=extra, key=str(k)) for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [redact_data(x, extra=extra, key=key) for x in obj]
+    if key is not None and isinstance(obj, (str, int, float)) and not isinstance(obj, bool):
+        labeled = f"{key}: {obj}"
+        spans = sensitive_spans(labeled, extra=extra)
+        val_at = len(f"{key}: ")
+        hit = next((span for span in spans if span[1] > val_at), None)
+        if hit is not None:
+            return f"[REDACTED:{hit[2]}]"
+        if isinstance(obj, str):
+            return redact(obj, extra=extra)
+        return obj
     if isinstance(obj, str):
         return redact(obj, extra=extra)
-    if isinstance(obj, list):
-        return [redact_data(x, extra=extra) for x in obj]
-    if isinstance(obj, dict):
-        return {k: redact_data(v, extra=extra) for k, v in obj.items()}
     return obj
 
 

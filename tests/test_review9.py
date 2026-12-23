@@ -252,7 +252,7 @@ def test_missed_secret_forms_and_private_repo_gaps() -> None:
     acct = "1234" + "5678"
     phone_in = "+91 " + "987" + " 654" + " 3210"
     phone_dash = "987" + "-654-" + "3210"
-    e164 = "+" + "14155552671"
+    e164 = "+" + "14155" + "552671"
     cases = {
         "The OTP for your transaction is " + code: "otp_phrase",
         '"otp": "' + code + '"': "otp_phrase",

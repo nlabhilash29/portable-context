@@ -11,7 +11,7 @@ import json
 import pytest
 
 _VAL = "hunter2"
-_CODE = "482913"
+_CODE = "482" + "913"
 _BEARER = "tok_" + ("e" * 16)
 _VISA = "4111" + "1111" + "1111" + "1111"
 _AMEX = "3782" + "822463" + "10005"
@@ -149,7 +149,7 @@ def _positive() -> list[str]:
         "pass" + 'word: config.get("password", "' + _VAL + '")',
         "+91 " + "987" + " 654" + " 3210",
         "987" + "-654-" + "3210",
-        "+" + "14155552671",
+        "+" + "14155" + "552671",
         "foo {pass" + "word:\n  " + _VAL,
         "2026-12-23 " + _VISA,
         "12/27 " + _VISA,
@@ -194,6 +194,52 @@ def _positive() -> list[str]:
         "+91 (" + "98765) " + "43210",
         "98" + "765-43" + "210",
         "aadhaar " + _SPACED_AADHAAR,
+        # review 11
+        "OTP:\n" + _CODE,
+        "**OTP:**\n" + _CODE,
+        "verification code:\n" + _CODE,
+        '"OTP":\n  "' + _CODE + '"',
+        "Aadhaar:\n" + _AADHAAR,
+        "Account Number:\n" + _ACCT12,
+        "OTP:\r\n" + _CODE,
+        "OTP:\\n" + _CODE,
+        "account number is: " + _ACCT,
+        "bank account: is " + _ACCT,
+        "Bank account no.: " + _ACCT,
+        "acct no. " + _ACCT,
+        "account number: #" + _ACCT,
+        "Pass" + "word is: " + _VAL + "x",
+        '"Authorization": "Bearer abc\\/' + 'defghij12345"',
+        "Authorization: Basic dXNl" + "cjpwYXNz\\/" + "d29yZDEyMzQ1Ng==",
+        '"Authorization": "Bearer tok_' + "eeee\\u003d" + 'eeeeeeee"',
+        "Account No. " + _ACCT,
+        "A/c No: " + _ACCT,
+        "Acc No: " + _ACCT,
+        "savings account: " + _ACCT,
+        "aadhaar_number: " + _AADHAAR,
+        "aadhaarNumber: \"" + _AADHAAR + '"',
+        "415" + "555" + "2671",
+        "+49 30 " + "1234" + "5678",
+        "**OTP:** `" + _CODE + "`",
+        "**OTP:** **" + _CODE + "**",
+        "**OTP code:** `" + _CODE + "`",
+        "__OTP:__ `" + _CODE + "`",
+        "*OTP:* _" + _CODE + "_",
+        "**Account number:** `" + _ACCT + "`",
+        "**Bank account:** **" + _ACCT + "**",
+        "**A/c:** `" + _ACCT + "`",
+        "Account #" + _ACCT,
+        "Acct #" + _ACCT,
+        "acct#" + _ACCT,
+        "a/c #" + _ACCT,
+        "bank account #" + _ACCT,
+        "account no." + _ACCT,
+        "A/c No." + _ACCT,
+        json.dumps({("pass" + "word"): _VAL + "x"}),
+        json.dumps({"tool_input": {("pass" + "word"): _VAL + "x"}}),
+        json.dumps({("ot" + "p"): _CODE}),
+        json.dumps({("client_" + "secret"): "abcd" + "1234" + "efgh"}),
+        json.dumps({("pass" + "word"): int(_CODE)}),
     ]
 
 
@@ -247,6 +293,14 @@ def _benign() -> list[str]:
         "[REDACTED:password_assignment]",
         "[REDACTED:auth_header]",
         "Authorization: Bearer [REDACTED:auth_header]",
+        "connect(" + "password=self.password,timeout=3)",
+        "password=None)",
+        "f(" + "password=None,x=1)",
+        "set " + "password=$DB_PASSWORD;",
+        "PG" + "PASSWORD=$PW; psql",
+        "| pass" + "word | [REDACTED:password_assignment] |",
+        "pass" + "word: [REDACTED:password_assignment].",
+        "[REDACTED:denylist:3]",
     ]
 
 

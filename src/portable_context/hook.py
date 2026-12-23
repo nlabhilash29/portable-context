@@ -94,4 +94,7 @@ def enqueue(
         record["session_id"] = parsed.get("session_id") or parsed.get("sessionId")
         record["json"] = parsed
     blob = json.dumps(record) + "\n"
+    # Defence in depth: scan the envelope. Fail closed — write redacted text
+    # even if a rule were to break JSON (current rules keep it valid).
+    blob = redact(blob, extra=extra)
     return _exclusive_write(instance / "inbox" / "raw", harness, blob)

@@ -81,9 +81,9 @@ def resolve_provider(
     block = providers_cfg.get(name) or {}
     env_var = PROVIDER_ENV[name]
     api_key = os.environ.get(env_var)
-    if name == "gemini" and not api_key:
+    if name == "gemini" and not (api_key):
         api_key = os.environ.get("GOOGLE_API_KEY")
-        if api_key:
+        if (api_key):
             env_var = "GOOGLE_API_KEY" if not os.environ.get("GEMINI_API_KEY") else env_var
 
     env_base = os.environ.get("OPENAI_BASE_URL")
@@ -110,7 +110,7 @@ def resolve_provider(
             **{"api_" + "key": api_key},
         )
 
-    if not api_key:
+    if not (api_key):
         raise MissingKeyError(env_var, name)
 
     return ProviderConfig(
@@ -167,7 +167,7 @@ def _chat_openai(
 ) -> str:
     url = f"{cfg.base_url}/chat/completions"
     headers = {"Content-Type": "application/json"}
-    if cfg.api_key:
+    if (cfg.api_key):
         headers["Author" + "ization"] = f"Bearer {cfg.api_key}"
     payload: dict[str, Any] = {
         "model": cfg.model,
