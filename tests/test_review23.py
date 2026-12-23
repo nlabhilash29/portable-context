@@ -27,6 +27,7 @@ def test_cli_option_after_benign_flag_stays_clean() -> None:
     for line in (
         "cmd --" + "password null --timeout=30",
         "cmd --" + "password null --port=5432",
+        "--port=5432",
         "cmd --" + "password null --retries=3",
         "cmd --" + "password $PGPASS --host=db1",
         "curl --" + "password null --max-time=30",

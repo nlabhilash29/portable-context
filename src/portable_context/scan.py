@@ -346,7 +346,11 @@ AUTH_BEARER_VALUE_RE = re.compile(
     r"(?:\\/|\\u[0-9A-Fa-f]{4}|[A-Za-z0-9._+\-/=])*)"
 )
 PASSWORD_FLAG_RE = re.compile(
-    r"(?i)--(?:password|passwd|pwd)(?:[ \t]+|=)(?P<uval>" + _UVAL + r")"
+    r"(?i)--(?:password|passwd|pwd)(?:"
+    + _HSPACE
+    + r"+|=)(?P<uval>"
+    + _UVAL
+    + r")"
 )
 BANK_ACCOUNT_RE = re.compile(
     r"(?i)"
@@ -1461,12 +1465,14 @@ def _collect_spans(
     def first_cred_and_line_end(piece_idx: int) -> tuple[int | None, int]:
         """First leftover cred after *piece_idx* and piece-relative line_end.
 
-        Windowed calls bisect the precomputed physical-line starts in place;
-        they do not rebuild a mapped list per password match.
+        Windowed calls bisect the precomputed physical-line starts in place
+        (``bisect_left`` on ``phys_cred_starts`` at ``pos + phys_off``).
         """
-        if phys_cred_starts is not None and phys_line_end is not None:
-            found = _first_cred_after(phys_cred_starts, piece_idx + phys_off)
+        if phys_line_end is not None:
             line_end = phys_line_end - phys_off
+            if phys_cred_starts is None:
+                return None, line_end
+            found = _first_cred_after(phys_cred_starts, piece_idx + phys_off)
             if found is None:
                 return None, line_end
             return found - phys_off, line_end
@@ -1477,6 +1483,18 @@ def _collect_spans(
             got = _line_cred_starts(piece, ls, le)
             cred_cache[ls] = got
         return _first_cred_after(got, piece_idx), le
+
+    def window_cuts_match(match: re.Match[str]) -> bool:
+        """True when this window ends before the value (or its closer) does."""
+        if phys_line_end is None:
+            return False
+        if match.end() >= len(piece):
+            return True
+        raw = match.group(0)
+        # Quoted value whose closer is past this window: unquoted uval stops
+        # at a space, so match.end() is not the window edge. Odd quote counts
+        # cover a quoted key plus a value opener, and a single opener.
+        return raw.count('"') % 2 == 1 or raw.count("'") % 2 == 1
 
     if run_single:
         for rule, pattern in SECRET_PATTERNS:
@@ -1516,18 +1534,18 @@ def _collect_spans(
                 token, fullkey=fullkey, quoted=quoted, sep=sep
             )
             first_rest, line_end = first_cred_and_line_end(end)
-            has_rest_cred = first_rest is not None
+            cut = window_cuts_match(match)
+            has_rest_cred = first_rest is not None or cut
             if token == "\\" and not has_rest_cred:
                 continue
             if "\n" in raw or "\\n" in raw:
                 if token == "-" or _MAPPING_CHILD_RE.match(token):
                     continue
             if kind is not None:
-                if first_rest is not None:
-                    # Start at the leftover token, not glued to the benign value.
-                    add(first_rest, line_end, "password_assignment")
+                if has_rest_cred:
+                    add(end if first_rest is None else first_rest, line_end, "password_assignment")
                 continue
-            if has_rest_cred:
+            if has_rest_cred or cut:
                 end = line_end
             add(match.start(), end, "password_assignment")
         for match in PASSWORD_FLAG_RE.finditer(piece):
@@ -1538,11 +1556,16 @@ def _collect_spans(
                 trimmed, fullkey="password", quoted=False
             )
             first_rest, line_end = first_cred_and_line_end(flag_end)
+            cut = window_cuts_match(match)
             if kind is not None:
-                if first_rest is not None:
-                    add(first_rest, line_end, "password_assignment")
+                if first_rest is not None or cut:
+                    add(
+                        flag_end if first_rest is None else first_rest,
+                        line_end,
+                        "password_assignment",
+                    )
                 continue
-            if first_rest is not None:
+            if first_rest is not None or cut:
                 flag_end = line_end
             add(match.start(), flag_end, "password_assignment")
         for match in AUTH_HEADER_RE.finditer(piece):
@@ -1640,7 +1663,14 @@ def _sensitive_one(
         # Leftover cred starts and line_end use the whole physical line even
         # when single-line rules are windowed.
         phys_end = _phys_line_end(line, 0)
-        phys_creds = _line_cred_starts(line, 0, phys_end)
+        phys_creds = (
+            _line_cred_starts(line, 0, phys_end)
+            if (
+                PASSWORD_ASSIGN_RE.search(line) is not None
+                or PASSWORD_FLAG_RE.search(line) is not None
+            )
+            else None
+        )
         for local, chunk in _iter_line_windows(line):
             spans.extend(
                 _collect_spans(

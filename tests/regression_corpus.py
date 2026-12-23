@@ -445,6 +445,10 @@ def _positive() -> list[str]:
         "pass" + "word:" + "\u00a0" + _LEAK,
         "access_" + "token: " + "\u00a0" + _LEAK,
         "pass" + "word:" + "\u2003" + _LEAK,
+        # review 25
+        "pass" + "word" + "\u00a0:\u00a0null " + _LEAK,
+        "DB_" + "PASS" + "\u00a0=\u00a0null " + _LEAK,
+        "cmd --" + "password" + "\u00a0null\u00a0" + _LEAK,
     ]
 
 
@@ -594,6 +598,7 @@ def _benign() -> list[str]:
         "psql --" + "password null --dbname=app2",
         "cmd --" + "password null --output=out1.txt",
         "pass" + "word: null @timeout=30",
+        "--port=5432",
     ]
 
 
