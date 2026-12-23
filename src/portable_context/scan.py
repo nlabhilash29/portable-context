@@ -832,16 +832,47 @@ def _strip_leftover_token(raw: str) -> str:
     return s.strip("{}")
 
 
-def _token_might_be_credential_like(token: str) -> bool:
-    """Cheap shape check: no placeholder/schema lookups."""
-    inner = token.strip().strip("'\"")
-    if inner and inner[0] in "*_`":
-        inner = inner.strip("*_`")
+def _alnum_core(token: str) -> str:
+    """Strip leading and trailing non-alphanumeric characters."""
+    i = 0
+    j = len(token)
+    while i < j and not token[i].isalnum():
+        i += 1
+    while j > i and not token[j - 1].isalnum():
+        j -= 1
+    return token[i:j]
+
+
+def _digit_run_is_cred(token: str) -> bool:
+    """True for a 6–8 digit run bounded by non-alphanumerics.
+
+    4-digit years (``19xx`` / ``20xx``) and 4-digit ports stay clean.
+    """
+    n = len(token)
+    i = 0
+    while i < n:
+        if not token[i].isdigit():
+            i += 1
+            continue
+        k = i + 1
+        while k < n and token[k].isdigit():
+            k += 1
+        run = k - i
+        if 6 <= run <= 8:
+            left_ok = i == 0 or not token[i - 1].isalnum()
+            right_ok = k == n or not token[k].isalnum()
+            if left_ok and right_ok:
+                return True
+        i = k
+    return False
+
+
+def _shape_might_be_cred(inner: str) -> bool:
+    """Digit / mixed-case / letter+digit shape. Empty is not credential-like."""
     if not inner:
         return False
     n = len(inner)
     if inner.isdigit():
-        # 6–8 digits in leftover; 4-digit years (and ports like 5432) stay clean.
         return 6 <= n <= 8
     has_digit = False
     has_letter = False
@@ -860,13 +891,31 @@ def _token_might_be_credential_like(token: str) -> bool:
             return True
         if n >= 10 and has_upper and has_lower:
             return True
-    return (n >= 8 and has_letter and has_digit) or (
-        n >= 10 and has_upper and has_lower
-    )
+    return False
+
+
+def _token_might_be_credential_like(token: str) -> bool:
+    """Cheap shape check: no placeholder/schema lookups."""
+    inner = token.strip().strip("'\"")
+    if inner and inner[0] in "*_`":
+        inner = inner.strip("*_`")
+    if not inner:
+        return False
+    if _shape_might_be_cred(inner) or _digit_run_is_cred(inner):
+        return True
+    core = _alnum_core(inner)
+    if core != inner and (_shape_might_be_cred(core) or _digit_run_is_cred(core)):
+        return True
+    return False
 
 
 def _word_is_credential_like(token: str) -> bool:
-    """Len >= 8 with a letter and a digit, len >= 10 mixed case, or 6–8 digits."""
+    """Len >= 8 with a letter and a digit, len >= 10 mixed case, or 6–8 digits.
+
+    Also true when that shape appears after stripping leading/trailing
+    non-alphanumerics, or as a 6–8 digit run bounded by non-alphanumerics.
+    ``[REDACTED:…]`` placeholders stay excluded.
+    """
     if not _token_might_be_credential_like(token):
         return False
     inner = _strip_markup(token.strip().strip("'\""))
@@ -880,12 +929,18 @@ def _word_is_credential_like(token: str) -> bool:
         or inner in {"[]", "{}"}
     ):
         return False
-    if inner.isdigit() and 6 <= len(inner) <= 8:
-        return True
-    if len(inner) >= 8 and re.search(r"[A-Za-z]", inner) and re.search(r"\d", inner):
-        return True
-    if len(inner) >= 10 and re.search(r"[A-Z]", inner) and re.search(r"[a-z]", inner):
-        return True
+    core = _alnum_core(inner)
+    for cand in (inner, core):
+        if not cand:
+            continue
+        if cand.isdigit() and 6 <= len(cand) <= 8:
+            return True
+        if len(cand) >= 8 and re.search(r"[A-Za-z]", cand) and re.search(r"\d", cand):
+            return True
+        if len(cand) >= 10 and re.search(r"[A-Z]", cand) and re.search(r"[a-z]", cand):
+            return True
+        if _digit_run_is_cred(cand):
+            return True
     return False
 
 
@@ -956,8 +1011,15 @@ def _line_cred_starts(text: str, line_start: int, line_end: int) -> list[int]:
     return starts
 
 
+def _first_cred_after(starts: list[int], pos: int) -> int | None:
+    i = bisect.bisect_left(starts, pos)
+    if i < len(starts):
+        return starts[i]
+    return None
+
+
 def _has_cred_after(starts: list[int], pos: int) -> bool:
-    return bisect.bisect_left(starts, pos) < len(starts)
+    return _first_cred_after(starts, pos) is not None
 
 
 _EXCERPT_CAP = 240
@@ -1330,6 +1392,9 @@ def _collect_spans(
     uuid_hex: list[tuple[int, int]],
     origin: int,
     mode: str = "all",
+    phys_cred_starts: list[int] | None = None,
+    phys_off: int = 0,
+    phys_line_end: int | None = None,
 ) -> list[tuple[int, int, str]]:
     spans: list[tuple[int, int, str]] = []
     run_single = mode in {"all", "single"}
@@ -1341,13 +1406,25 @@ def _collect_spans(
     # Keyed on line-start offset in this piece, never id(line) or len(line).
     cred_cache: dict[int, list[int]] = {}
 
-    def line_cred_starts(idx: int) -> list[int]:
+    def line_cred_starts(idx: int) -> tuple[list[int], int]:
+        """Piece-relative cred starts and physical line_end.
+
+        When the piece is a window of an oversized line, *phys_cred_starts*
+        / *phys_line_end* are offsets in that whole line; map them back so a
+        leftover past the window still extends redaction to the real EOL.
+        """
+        if phys_cred_starts is not None and phys_line_end is not None:
+            return (
+                [s - phys_off for s in phys_cred_starts],
+                phys_line_end - phys_off,
+            )
         ls = piece.rfind("\n", 0, idx) + 1
+        le = _phys_line_end(piece, idx)
         got = cred_cache.get(ls)
         if got is None:
-            got = _line_cred_starts(piece, ls, _phys_line_end(piece, ls))
+            got = _line_cred_starts(piece, ls, le)
             cred_cache[ls] = got
-        return got
+        return got, le
 
     if run_single:
         for rule, pattern in SECRET_PATTERNS:
@@ -1386,25 +1463,38 @@ def _collect_spans(
             kind = _password_skip_kind(
                 token, fullkey=fullkey, quoted=quoted, sep=sep
             )
-            line_end = _phys_line_end(piece, end)
-            has_rest_cred = _has_cred_after(line_cred_starts(end), end)
+            starts, line_end = line_cred_starts(end)
+            first_rest = _first_cred_after(starts, end)
+            has_rest_cred = first_rest is not None
             if token == "\\" and not has_rest_cred:
                 continue
             if "\n" in raw or "\\n" in raw:
                 if token == "-" or _MAPPING_CHILD_RE.match(token):
                     continue
             if kind is not None:
-                if has_rest_cred:
-                    add(end, line_end, "password_assignment")
+                if first_rest is not None:
+                    # Start at the leftover token, not glued to the benign value.
+                    add(first_rest, line_end, "password_assignment")
                 continue
             if has_rest_cred:
                 end = line_end
             add(match.start(), end, "password_assignment")
         for match in PASSWORD_FLAG_RE.finditer(piece):
             token = match.group("uval")
-            if _is_skipped_password_value(token, fullkey="password", quoted=False):
+            trimmed = _trim_trailing_delims(token)
+            flag_end = match.end("uval") - (len(token) - len(trimmed))
+            kind = _password_skip_kind(
+                trimmed, fullkey="password", quoted=False
+            )
+            starts, line_end = line_cred_starts(flag_end)
+            first_rest = _first_cred_after(starts, flag_end)
+            if kind is not None:
+                if first_rest is not None:
+                    add(first_rest, line_end, "password_assignment")
                 continue
-            add(match.start(), match.end(), "password_assignment")
+            if first_rest is not None:
+                flag_end = line_end
+            add(match.start(), flag_end, "password_assignment")
         for match in AUTH_HEADER_RE.finditer(piece):
             token = match.group("tok")
             if _is_placeholder_secret(token):
@@ -1497,10 +1587,21 @@ def _sensitive_one(
     spans = _collect_spans(text, extra=extra, uuid_hex=uuid_hex, origin=0, mode="multi")
     pos = 0
     for line in lines:
+        # Leftover cred starts and line_end use the whole physical line even
+        # when single-line rules are windowed.
+        phys_end = _phys_line_end(line, 0)
+        phys_creds = _line_cred_starts(line, 0, phys_end)
         for local, chunk in _iter_line_windows(line):
             spans.extend(
                 _collect_spans(
-                    chunk, extra=extra, uuid_hex=uuid_hex, origin=pos + local, mode="single"
+                    chunk,
+                    extra=extra,
+                    uuid_hex=uuid_hex,
+                    origin=pos + local,
+                    mode="single",
+                    phys_cred_starts=phys_creds,
+                    phys_off=local,
+                    phys_line_end=phys_end,
                 )
             )
         pos += len(line)

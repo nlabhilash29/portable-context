@@ -73,30 +73,39 @@ def test_property_no_cred_token_survives_redaction() -> None:
     keys = ("pass" + "word", "api_" + "key", "client_" + "secret")
     seps = (": ", "=", " = ", ":")
     benign = ("null", "TBD", '"TBD"', "n/a", "***", "${PW}")
-    secrets = (_A, _B, _C)
+    digit = "987" + "6543"
+    secrets = (_A, _B, _C, digit)
     puncts = (", ", " } ", "} ", "]", " .", " # ", " ", "\u00a0", "; ")
+    glued = ("\\", "/*", "//", "-", "@", ":")
     for _ in range(80):
         key = rng.choice(keys)
         sep = rng.choice(seps)
         val = rng.choice(benign + secrets)
         glue = "".join(rng.choice(puncts) for _ in range(rng.randint(0, 3)))
-        extra = [rng.choice(secrets) for _ in range(rng.randint(0, 3))]
-        blob = key + sep + val + glue + " ".join(extra)
-        leftover_secrets = [s for s in extra if s]
+        extra_parts: list[str] = []
+        leftover: list[str] = []
+        for _extra in range(rng.randint(0, 3)):
+            tok = rng.choice(secrets)
+            leftover.append(tok)
+            if tok == digit and rng.random() < 0.5:
+                extra_parts.append(rng.choice(glued) + tok)
+            else:
+                extra_parts.append(tok)
+        blob = key + sep + val + glue + " ".join(extra_parts)
         leak_val = val if val in secrets else None
-        expect = bool(leftover_secrets or leak_val)
+        expect = bool(leftover or leak_val)
         findings = findings_from_text(dummy, blob)
+        out = redact(blob)
+        assert redact(out) == out, blob
         if expect:
             assert findings, blob
-            out = redact(blob)
             messages = " ".join(f.format() + " " + f.message for f in findings)
-            for secret in leftover_secrets + ([leak_val] if leak_val else []):
-                assert secret not in out, (blob, secret, out)
-                assert secret not in messages, (blob, secret, messages)
+            for tok in leftover + ([leak_val] if leak_val else []):
+                assert tok not in out, (blob, tok, out)
+                assert tok not in messages, (blob, tok, messages)
         elif not findings:
             continue
         else:
-            out = redact(blob)
             for s in secrets:
                 assert s not in out
 

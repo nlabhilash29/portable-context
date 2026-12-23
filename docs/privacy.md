@@ -84,21 +84,31 @@ Always (tree scan, `redact()`, `scan_proposal_text()`):
   values are included.   YAML block scalars (`|` / `>` / `|-` / `>-`) redact the
   indented block; same-indent dash sequences under a password key, and
   comment-only skipped continuation lines, are included.
-  After a password assignment, if any **credential-like** token appears later
-  on the same physical line (including after `#`), the rest of that line is
-  redacted from the end of a skipped/benign value — or from the start of the
-  value when the value itself is credential-like — through end of line.
-  Comments, closers, quotes, and punctuation do not hide leftover secrets.
-  Over-redacting trailing keys on that line is an accepted tradeoff. The rest
-  stays clean when it has only closers, Unicode whitespace, benign words,
-  short numbers, non-credential `key=` / `key:` pairs, or `$VAR` / `${VAR}`
-  refs. URL userinfo (the
+  After a password assignment or a CLI `--password` / `--passwd` / `--pwd`
+  flag, if any **credential-like** token appears later on the same physical
+  line (including after `#`), the rest of that line is redacted from the
+  leftover token — or from the start of the value when the value itself is
+  credential-like — through end of line. Leftover classification strips
+  leading and trailing non-alphanumerics and treats a 6–8 digit run bounded
+  by non-alphanumerics as credential-like (4-digit years and ports stay
+  clean). Comments, closers, quotes, and punctuation do not hide leftover
+  secrets. The leftover span starts at the leftover token, not glued to a
+  skipped value, so a second `redact()` is a no-op. The rest stays clean
+  when it has only closers, Unicode whitespace, benign words, short numbers,
+  non-credential `key=` / `key:` pairs, or `$VAR` / `${VAR}` refs. URL
+  userinfo (the
   password between the colon after `://` and the `@`, including an empty
   username) is redacted.
   A JSON-escaped `\n` / `\r` / `\t` is a token boundary for prefix, OTP,
   assignment, and PAN rules. Overlapping redaction spans are merged (union).
-  One oversized line windows single-line rules only; multi-line rules still
-  run on the full text.
+  One oversized line windows other single-line rules; leftover credential
+  starts and the line end still use the whole physical line. Multi-line
+  rules still run on the full text.
+
+  **Known limits** of leftover redaction: trailing keys and comments on the
+  same line are over-redacted (accepted). A leftover prose passphrase with
+  no digits and no mixed case is not credential-like. Unknown token formats
+  are not detected.
 - High-entropy values assigned to secret-like keys
 - OTP / one-time / verification-code phrases, with up to five words between
   the keyword and 4–8 digits (`The OTP for your transaction is …`),
@@ -164,6 +174,9 @@ committed.
 
 ## Limits (honest)
 
+- Rest-of-line leftover redaction over-redacts trailing keys and comments on
+  that line. Prose passphrases without digits or mixed case are not treated
+  as leftover credentials.
 - Unknown token formats are not detected.
 - Regex cannot recognise free-text personal names, street addresses, or
   confidential workplace prose. Bank accounts are detected only when labeled

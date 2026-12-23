@@ -418,6 +418,19 @@ def _positive() -> list[str]:
         "pass" + "word: TBD # " + _LEAK,
         "pass" + 'word: "TBD", ' + _LEAK + "1",
         "client_" + "sec" + "ret: change" + "me.",
+        # review 22
+        "pass" + "word: null \\" + "987" + "6543",
+        "pass" + "word: null /*" + "987" + "6543",
+        "pass" + "word: null //" + "987" + "6543",
+        "pass" + "word: null -" + "987" + "6543",
+        "pass" + "word: null @" + "987" + "6543",
+        "pass" + "word: TBD, :" + "987" + "6543",
+        "pass" + "word: " + _LEAK + " :" + "987" + "6543",
+        "access_" + "token: \"" + _LEAK + "\":" + "987" + "6543",
+        "cmd --" + "password null " + _LEAK,
+        "cmd --" + "password TBD " + _LEAK,
+        "cmd --" + "password null, " + _LEAK,
+        "cmd --" + "pwd null " + _LEAK2,
     ]
 
 
@@ -555,6 +568,9 @@ def _benign() -> list[str]:
         "pass" + "word: null timeout: 30",
         "pass" + "word: null; timeout = 30",
         "pass" + "word: ***, timeout = 30",
+        # review 22
+        "cmd --" + "password null",
+        "cmd --" + "password $PW --verbose",
     ]
 
 
