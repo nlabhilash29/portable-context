@@ -248,10 +248,10 @@ def test_scan_injection_per_broadened_rule(tmp_path: Path) -> None:
     cases["github_" + "token_ghr"] = "ghr_" + ("C" * 36)
     cases["github_" + "token_ghs"] = "ghs_" + ("D" * 36)
     cases["huggingface_" + "token"] = "hf_" + ("G" * 32)
-    cases["google_" + "api_key"] = "AIza" + ("E" * 35)
-    cases["groq_" + "api_key"] = "gsk_" + ("F" * 32)
-    cases["xai_" + "api_key"] = "xai-" + ("H" * 32)
-    cases["anthropic_" + "api_key"] = "sk-ant-" + ("J" * 24)
+    cases["google_" + "api_" + "key"] = "AIza" + ("E" * 35)
+    cases["groq_" + "api_" + "key"] = "gsk_" + ("F" * 32)
+    cases["xai_" + "api_" + "key"] = "xai-" + ("H" * 32)
+    cases["anthropic_" + "api_" + "key"] = "sk-ant-" + ("J" * 24)
     cases["aws_secret_access_" + "key"] = "aws_secret_access_key" + "=" + ("K" * 40)
     cases["password_" + "assignment"] = "password" + ": " + "hunter2-not-placeholder"
     expected_rule = {

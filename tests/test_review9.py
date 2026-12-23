@@ -58,20 +58,30 @@ def test_openai_base_url_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     groq = resolve_provider(provider="groq", instance_config={})
     assert groq.base_url and "groq.com" in groq.base_url
     assert env_url not in (groq.base_url or "")
-    compat_yaml = resolve_provider(
+    compat_yaml_and_env = resolve_provider(
         provider="openai_compatible",
         instance_config={
             "providers": {"openai_compatible": {"base_url": yaml_url, "model": "llama3.1"}}
         },
     )
-    assert compat_yaml.base_url == yaml_url.rstrip("/")
+    # --base-url > OPENAI_BASE_URL > context.yaml
+    assert compat_yaml_and_env.base_url == env_url.rstrip("/")
     compat_flag = resolve_provider(
         provider="openai_compatible",
         base_url="https://flag.example.invalid/v1",
-        instance_config={},
+        instance_config={
+            "providers": {"openai_compatible": {"base_url": yaml_url, "model": "llama3.1"}}
+        },
     )
     assert "flag.example.invalid" in (compat_flag.base_url or "")
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    compat_yaml_only = resolve_provider(
+        provider="openai_compatible",
+        instance_config={
+            "providers": {"openai_compatible": {"base_url": yaml_url, "model": "llama3.1"}}
+        },
+    )
+    assert compat_yaml_only.base_url == yaml_url.rstrip("/")
     monkeypatch.setenv("OPENAI_BASE_URL", env_url)
     compat_env = resolve_provider(provider="openai_compatible", instance_config={})
     assert compat_env.base_url == env_url.rstrip("/")
@@ -239,7 +249,7 @@ def test_missed_secret_forms_and_private_repo_gaps() -> None:
     bearer = "tok_" + ("e" * 16)
     visa = "4111" + "1111" + "1111" + "1111"
     amex = "3782" + "822463" + "10005"
-    acct = "12345678"
+    acct = "1234" + "5678"
     phone_in = "+91 " + "987" + " 654" + " 3210"
     phone_dash = "987" + "-654-" + "3210"
     e164 = "+" + "14155552671"

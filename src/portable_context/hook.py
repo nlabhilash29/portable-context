@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from portable_context.paths import default_home
-from portable_context.scan import load_extra_patterns, redact
+from portable_context.scan import load_extra_patterns, redact, redact_data
 
 
 def _valid_instance(path: Path) -> Path | None:
@@ -70,20 +70,28 @@ def enqueue(
     extra = load_extra_patterns(instance)
     if payload_text is None:
         payload_text = sys.stdin.read() if not sys.stdin.isatty() else ""
-    payload_text = redact(payload_text, extra=extra)
+    parsed = None
+    stripped = payload_text.strip()
+    if stripped.startswith("{"):
+        try:
+            loaded = json.loads(payload_text)
+        except json.JSONDecodeError:
+            loaded = None
+        if isinstance(loaded, dict):
+            parsed = redact_data(loaded, extra=extra)
+            payload_text = json.dumps(parsed)
+        else:
+            payload_text = redact(payload_text, extra=extra)
+    else:
+        payload_text = redact(payload_text, extra=extra)
     record = {
         "enqueued_at": now.isoformat(),
         "harness": harness,
         "payload": payload_text,
     }
-    # Best-effort parse so transcript_path is easy to pick up later.
-    try:
-        parsed = json.loads(payload_text) if payload_text.strip().startswith("{") else None
-    except json.JSONDecodeError:
-        parsed = None
     if isinstance(parsed, dict):
         record["transcript_path"] = parsed.get("transcript_path") or parsed.get("transcriptPath")
         record["session_id"] = parsed.get("session_id") or parsed.get("sessionId")
         record["json"] = parsed
-    blob = redact(json.dumps(record) + "\n", extra=extra)
+    blob = json.dumps(record) + "\n"
     return _exclusive_write(instance / "inbox" / "raw", harness, blob)

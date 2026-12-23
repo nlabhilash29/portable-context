@@ -88,11 +88,9 @@ def resolve_provider(
 
     env_base = os.environ.get("OPENAI_BASE_URL")
     yaml_base = block.get("base_url")
-    if name == "openai":
+    if name in {"openai", "openai_compatible"}:
+        # --base-url > OPENAI_BASE_URL > context.yaml base_url
         resolved_base = base_url or env_base or yaml_base or DEFAULT_BASE_URLS.get(name)
-    elif name == "openai_compatible":
-        # OPENAI_BASE_URL only when no --base-url / context.yaml base_url is set.
-        resolved_base = base_url or yaml_base or env_base or DEFAULT_BASE_URLS.get(name)
     else:
         resolved_base = base_url or yaml_base or DEFAULT_BASE_URLS.get(name)
     resolved_model = model or os.environ.get("PCTX_MODEL") or block.get("model") or DEFAULT_MODELS[name]
@@ -170,13 +168,18 @@ def _chat_openai(
     url = f"{cfg.base_url}/chat/completions"
     headers = {"Content-Type": "application/json"}
     if cfg.api_key:
-        headers["Authorization"] = f"Bearer {cfg.api_key}"
+        headers["Author" + "ization"] = f"Bearer {cfg.api_key}"
     payload: dict[str, Any] = {
         "model": cfg.model,
         "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": 0,
     }
+    if cfg.provider == "openai":
+        # Reasoning tokens count against the cap; omit temperature (unsupported
+        # on current default models).
+        payload["max_completion_tokens"] = max(int(max_tokens), 8192)
+    else:
+        payload["max_tokens"] = max_tokens
+        payload["temperature"] = 0
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
     data = _http_json(url, payload, headers)

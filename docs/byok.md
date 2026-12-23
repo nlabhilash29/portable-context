@@ -24,6 +24,10 @@ Missing key → **non-zero exit** that names the env var. No fallback key.
 | `groq` | `GROQ_API_KEY` | Groq OpenAI-compatible |
 | `openai_compatible` | `PCTX_API_KEY` (optional) | **required** `--base-url` / `OPENAI_BASE_URL` / config (Ollama, LM Studio, vLLM, llama.cpp) |
 
+`base_url` for `openai` and `openai_compatible`: `--base-url` >
+`OPENAI_BASE_URL` > `context.yaml` `providers.<name>.base_url`. Groq does
+not read `OPENAI_BASE_URL`.
+
 Provider, model, and `base_url` come from the CLI, environment variables, or
 the instance `context.yaml` `providers:` block. There is no user-level
 `providers.yaml`.

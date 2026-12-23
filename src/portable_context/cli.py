@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import click
+import yaml
 
 from portable_context import __version__
 from portable_context.compile import compile_instance
@@ -234,7 +235,7 @@ def inbox_apply(proposal: str | None, instance_path: str | None, apply_all: bool
     for path in paths:
         try:
             dest = apply_proposal(root, path)
-        except ValueError as exc:
+        except (ValueError, yaml.YAMLError) as exc:
             if apply_all:
                 click.echo(f"failed {path.name}: {exc}", err=True)
                 failed += 1

@@ -48,10 +48,74 @@ SKIP_DIR_NAMES = {
 }
 
 _MK = r"[*_`]{0,6}"
-_OTP_FILLERS = r"is|was|the|a|an|code|for|login|to|your|my|sent|received"
 # JSON-escaped \n / \r / \t is two chars (`\` + letter); `\b` does not fire after `n`.
 _B = r"(?:(?<=\\[nrt])|\b)"
 _BA = r"(?:(?<=\\[nrt])|(?<![A-Za-z0-9]))"
+_ASSIGN_QUOT = r'(?:\\"|\\\'|"|\')'
+_NAME_SEGS = r"(?:[A-Za-z0-9]+[_-]){0,6}[A-Za-z0-9]{0,16}"
+_ASSIGN_SEP_CORE = r"=>|:=|==|[:=]|[ \t]-[ \t]|(?<![A-Za-z])is(?![A-Za-z])"
+_ASSIGN_KEY = (
+    r"password|passwd|pwd|"
+    r"(?<=[_-])pass(?![A-Za-z])|"
+    r"secret[ _-]?key|api[ _-]?key|access[ _-]?key|"
+    r"auth[ _-]?token|access[ _-]?token|refresh[ _-]?token|api[ _-]?token|"
+    r"(?<=[_-])token(?![sA-Za-z])|"
+    r"secret"
+)
+_BANK_KEY = (
+    r"bank[ _-]?account(?:[ _-]?(?:number|#))?"
+    r"|acct(?:ount)?(?:[ _-]?(?:number|no|#))?"
+    r"|account[ _-]?(?:number|no|#)"
+    r"|accountNumber"
+)
+_OTP_KEY = (
+    r"(?:(?:your|my)\s+){0,1}(?:one[ -]?time (?:password|passcode|code)|"
+    r"onetime (?:password|passcode|code)|otp(?:_code)?|login_otp|"
+    r"verification code|verify(?:ification)? code)"
+)
+_AADHAAR_KEY = r"aadha?ar|uidai"
+_PAN_KEY = r"pan(?:[ _-]?(?:number|no|card))?"
+_AUTH_KEY = r"authorization"
+_REDACTED_PLACEHOLDER_RE = re.compile(r"^\[REDACTED:[a-z0-9_]+\]$")
+
+
+def _labeled_prefix(key_alt: str, extra_sep: str = "") -> str:
+    """Shared labeled-value key/separator used by every label rule.
+
+    Optional (escaped) quotes around the key, ``*``/``_``/backtick emphasis,
+    optional ``]`` after a subscript key (``headers["Authorization"] =``),
+    pipe table cells (line-start ``| key | value |`` only),
+    ``_``/``-``/space/camelCase joins via *key_alt*, separators ``:`` ``=``
+    ``:=`` ``==`` ``=>`` `` - `` ``is``, then optional markup before the value.
+    """
+    seps = _ASSIGN_SEP_CORE + extra_sep
+    return "".join(
+        [
+            r"(?:(?P<table>(?:^|(?<=\n))[ \t]*\|[ \t]*)|",
+            _BA,
+            r")",
+            r"(?P<lq>",
+            _ASSIGN_QUOT,
+            r")?",
+            _MK,
+            r"(?P<fullkey>",
+            _NAME_SEGS,
+            r"(?:",
+            key_alt,
+            r"))",
+            _MK,
+            r"(?P<rq>",
+            _ASSIGN_QUOT,
+            r")?",
+            r"\]?",
+            r"(?(table)[ \t]*\|[ \t]*|[ \t]{0,10}(?P<sep>",
+            seps,
+            r")[ \t]{0,10})",
+            _MK,
+            r"[ \t]{0,10}",
+        ]
+    )
+
 
 # Secret-shaped patterns. Prefixes in prose without a long token must not trip CI.
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -83,27 +147,15 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "otp_phrase",
         re.compile(
-            "".join(
-                [
-                    r"(?i)",
-                    _MK,
-                    r"[\"']?",
-                    _B,
-                    r"(?:(?:your|my)\s+){0,1}(?:one[ -]?time (?:password|passcode|code)|",
-                    r"onetime (?:password|passcode|code)|otp(?:_code)?|login_otp|",
-                    r"verification code|verify(?:ification)? code)",
-                    r"[\"']?",
-                    _MK,
-                    r"(?:[\s:=]{1,10}(?:[A-Za-z][A-Za-z'-]{0,24})){0,5}",
-                    r"[\s:=]{1,10}",
-                    _MK,
-                    r"[\s:=]{0,10}",
-                    r"[\"']?",
-                    r"\d{4,8}\b",
-                    r"[\"']?",
-                    _MK,
-                ]
-            )
+            r"(?i)"
+            + _labeled_prefix(_OTP_KEY, extra_sep=r"|[ \t]+|[*_`]{1,6}")
+            + r"(?:(?:[A-Za-z][A-Za-z'-]{0,24})[\s:=]{1,10}){0,5}"
+            + _MK
+            + r"(?:"
+            + _ASSIGN_QUOT
+            + r")?"
+            + r"\d{4,8}\b"
+            + _MK
         ),
     ),
     (
@@ -128,21 +180,34 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 PAN_RE = re.compile(_B + r"[A-Za-z]{5}[0-9]{4}[A-Za-z]\b")
+PAN_LABELED_RE = re.compile(
+    r"(?i)"
+    + _labeled_prefix(_PAN_KEY, extra_sep=r"|[ \t]+|-")
+    + r"(?:"
+    + _ASSIGN_QUOT
+    + r")?"
+    + r"([A-Za-z]{5}[0-9]{4}[A-Za-z])\b"
+)
 # Labeled Aadhaar with short fillers; unlabeled grouped 4-4-4 is fail-closed.
 AADHAAR_LABELED_RE = re.compile(
-    r"(?i)(?:aadha?ar|uidai)(?:[\s.:-]{0,10}(?:number|no\.?|is|num|id|#|card)){0,3}[\s.:-]{0,10}"
-    r"(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4}|\d{12})(?!\d)"
+    r"(?i)"
+    + _labeled_prefix(_AADHAAR_KEY, extra_sep=r"|[ \t]+|-")
+    + r"(?:(?:number|no\.?|is|num|id|#|card)[\s.:-]{0,10}){0,3}"
+    + r"(?:"
+    + _ASSIGN_QUOT
+    + r")?"
+    + r"(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4}|\d{12})(?!\d)"
 )
 AADHAAR_GROUPED_RE = re.compile(r"(?<!\d)\d{4}[\s-]\d{4}[\s-]\d{4}(?!\d)")
-CARD_RE = re.compile(r"\b(?:\d[ -]*?){13,19}\b")
 EMAIL_RE = re.compile(
     r"\b[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,63}\b"
 )
 ASSET_AT_RE = re.compile(r"(?i)@\d+x\.(?:png|jpe?g|webp|svg|gif)$")
 # Digit lookarounds only; UUID / hex-run skip is applied after match.
+# Area-code parens may omit the separator: (415)555-NNNN; dots: 415.555.NNNN.
 PHONE_RE = re.compile(
     r"(?:"
-    r"(?:(?<!\d)\+?[1-9]\d{0,2}[-.\s]?)?(?:\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4})(?!\d)"
+    r"(?:(?<!\d)\+?[1-9]\d{0,2}[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?\d{3}[-.\s]\d{4})(?!\d)"
     r"|(?<!\d)\(?\+91\)?[\s.-]*\(?[6-9]\d{4}\)?[\s.-]*\d{5}(?!\d)"
     r"|(?<!\d)\+91[\s-]?[6-9]\d{9}(?!\d)"
     r"|(?<!\d)91[\s-]?[6-9]\d{4}[\s-]?\d{5}(?!\d)"
@@ -153,79 +218,39 @@ PHONE_RE = re.compile(
     r"|(?<!\d)0?[6-9]\d{9}(?!\d)"
     r")"
 )
-_ASSIGN_SEP = r"(?:=>|[:=]|[ \t]-[ \t])"
-_ASSIGN_KEY = (
-    r"password|passwd|pwd|"
-    r"(?<=[_-])pass(?![A-Za-z])|"
-    r"secret[ _-]?key|api[ _-]?key|access[ _-]?key|"
-    r"auth[ _-]?token|access[ _-]?token|refresh[ _-]?token|api[ _-]?token|"
-    r"(?<=[_-])token(?![sA-Za-z])|"
-    r"secret"
-)
-_ASSIGN_QUOT = r'(?:\\"|\\\'|"|\')'
-_NAME_SEGS = r"(?:[A-Za-z0-9]+[_-]){0,6}[A-Za-z0-9]{0,16}"
 # Commas allowed only inside a single (...) so getenv/get second args stay in the value.
 _UVAL = r"(?:[^\s,;()]+(?:\([^)]*\))?)+"
 ASSIGNED_SECRET_RE = re.compile(
-    "".join(
-        [
-            r"(?i)",
-            _BA,
-            _ASSIGN_QUOT,
-            r"?",
-            r"(?:",
-            _NAME_SEGS,
-            r"(?:",
-            _ASSIGN_KEY,
-            r"))",
-            _ASSIGN_QUOT,
-            r"?",
-            r"[ \t]{0,10}",
-            _ASSIGN_SEP,
-            r"[ \t]{0,10}",
-            _ASSIGN_QUOT,
-            r"?([A-Za-z0-9/+=_\-.]{24,})",
-            _ASSIGN_QUOT,
-            r"?",
-        ]
-    )
+    r"(?i)"
+    + _labeled_prefix(_ASSIGN_KEY)
+    + r"(?:"
+    + _ASSIGN_QUOT
+    + r")?(?P<secret>[A-Za-z0-9/+=_\-.]{24,})"
+    + r"(?:"
+    + _ASSIGN_QUOT
+    + r")?"
 )
 AWS_SECRET_ASSIGN_RE = re.compile(
-    r"(?i)(?:aws_secret_access_key|secret_access_key)[ \t]{0,10}[:=][ \t]{0,10}['\"]?([A-Za-z0-9/+=]{40})"
+    r"(?i)"
+    + _labeled_prefix(r"aws_secret_access_key|secret_access_key")
+    + r"(?:"
+    + _ASSIGN_QUOT
+    + r")?([A-Za-z0-9/+=]{40})"
 )
-# Optional JSON/escaped quotes and markdown emphasis/backticks around key and value.
 PASSWORD_ASSIGN_RE = re.compile(
-    "".join(
-        [
-            r"(?i)",
-            _BA,
-            r"(?P<lq>",
-            _ASSIGN_QUOT,
-            r")?",
-            _MK,
-            r"(?P<fullkey>",
-            _NAME_SEGS,
-            r"(?:",
-            _ASSIGN_KEY,
-            r"))",
-            _MK,
-            r"(?P<rq>",
-            _ASSIGN_QUOT,
-            r")?",
-            r"[ \t]{0,10}(?P<sep>=>|[:=]|[ \t]-[ \t])[ \t]{0,10}",
-            r"(?:",
-            r"(?:\n[ \t]{0,10})?(?P<vq>",
-            _ASSIGN_QUOT,
-            r")(?P<qval>(?:\\.|[^\n\\])*?)(?P=vq)",
-            r"|",
-            _MK,
-            r"[ \t]{0,10}(?P<uval>",
-            _UVAL,
-            r")",
-            _MK,
-            r")",
-        ]
-    )
+    r"(?i)"
+    + _labeled_prefix(_ASSIGN_KEY)
+    + r"(?:"
+    + r"(?:\n[ \t]{0,10})?(?P<vq>"
+    + _ASSIGN_QUOT
+    + r")(?P<qval>(?:\\.|[^\n\\])*?)(?P=vq)"
+    + r"|"
+    + _MK
+    + r"[ \t]{0,10}(?P<uval>"
+    + _UVAL
+    + r")"
+    + _MK
+    + r")"
 )
 # Empty key line for next-line / block-scalar / sequence values. Line-start only.
 PASSWORD_KEY_LINE_RE = re.compile(
@@ -246,8 +271,8 @@ PASSWORD_KEY_LINE_RE = re.compile(
             _ASSIGN_QUOT,
             r")?",
             r"(?:",
-            r"[ \t]{0,10}(?P<colon>:)[ \t]{0,10}(?P<block>[|>][-+]?)?",
-            r"|[ \t]{0,10}(?P<eq>=)[ \t]{0,10}",
+            r"[ \t]{0,10}(?P<colon>:=|:)[ \t]{0,10}(?P<block>[|>][-+]?)?",
+            r"|[ \t]{0,10}(?P<eq>==|=)[ \t]{0,10}",
             r")",
             r"[ \t]{0,10}$",
         ]
@@ -260,37 +285,42 @@ URL_USERINFO_RE = re.compile(
     r"(?i)\b[a-z][a-z0-9+.-]*://[^:@/\s'\"]*:(?P<pass>[^@/\s'\"]+)@"
 )
 AUTH_HEADER_RE = re.compile(
-    r"(?i)[\"']?authorization[\"']?[ \t]*[:=][ \t]*[\"']?(?:bearer|basic)[ \t]+"
-    r"(?P<tok>[^\"'\s]{8,})[\"']?"
+    r"(?i)"
+    + _labeled_prefix(_AUTH_KEY)
+    + r"(?:"
+    + _ASSIGN_QUOT
+    + r")?"
+    + r"(?:bearer|basic)[ \t]+"
+    + r"(?P<tok>[^\"'\s\\]{8,})"
+    + r"(?:"
+    + _ASSIGN_QUOT
+    + r")?"
 )
-PASSWORD_IS_RE = re.compile(
-    r"(?i)" + _BA + r"(?:password|passwd|pwd)\s+is\s+" + _MK + r"(?P<uval>" + _UVAL + r")"
+# Isolated Bearer/Basic values (JSON field after key split): "Bearer <t>".
+AUTH_BEARER_VALUE_RE = re.compile(
+    r"(?i)(?:^|(?<=[\s,;:\"']))(?:bearer|basic)[ \t]+"
+    r"(?P<tok>(?=[A-Za-z0-9._+\-/=]{8,})"
+    r"[A-Za-z0-9._+\-/=]*[0-9_/=-][A-Za-z0-9._+\-/=]*)"
 )
 PASSWORD_FLAG_RE = re.compile(
     r"(?i)--(?:password|passwd|pwd)(?:[ \t]+|=)(?P<uval>" + _UVAL + r")"
 )
-PASSWORD_TABLE_RE = re.compile(
-    r"(?im)^[ \t]*\|[ \t]*"
-    + _MK
-    + r"(?P<fullkey>"
-    + _NAME_SEGS
-    + r"(?:"
-    + _ASSIGN_KEY
-    + r"))"
-    + _MK
-    + r"[ \t]*\|[ \t]*"
-    + _MK
-    + r"(?P<uval>"
-    + _UVAL
-    + r")"
-)
 BANK_ACCOUNT_RE = re.compile(
-    r"(?i)[\"']?(?:bank[ _-]?account|acct(?:ount)?|account[ _-]?number|"
-    r"accountNumber)[\"']?"
-    r"(?:[\s.:-]{0,10}(?:number|no\.?|is|#)){0,2}[\s.:-]{0,10}"
-    r"(?<!\d)(\d{8,18})(?!\d)"
+    r"(?i)"
+    + _labeled_prefix(_BANK_KEY, extra_sep=r"|[ \t]+|")
+    + r"(?:"
+    + _ASSIGN_QUOT
+    + r")?"
+    + r"(?<!\d)(?P<acct>\d{8,18})(?!\d)"
 )
 _CARD_GAP_RE = re.compile(r"[ -]+")
+# ISO-shaped dates so card Luhn runs skip YYYY-MM-DD / DD/MM/YYYY groups.
+_DATE_SHAPED_RE = re.compile(
+    r"(?<!\d)(?:"
+    r"(?:19|20)\d{2}[-/](?:0[1-9]|1[0-2])[-/](?:0[1-9]|[12]\d|3[01])"
+    r"|(?:0[1-9]|[12]\d|3[01])[-/](?:0[1-9]|1[0-2])[-/](?:19|20)\d{2}"
+    r")(?!\d)"
+)
 _PY_CTRL_LINE = re.compile(r"(?im)^[ \t]*(?:if|elif|else|while|for|return|assert)\b")
 _SECOND_STRING_ARG = re.compile(r"""[(\[][^)\],]*,\s*["'][^"']+["']""")
 _PWD_PATH_VAR = re.compile(r"^[/~$.]")
@@ -673,6 +703,10 @@ def _is_placeholder_secret(value: str) -> bool:
     if not inner:
         # Markup-only (``**``, ``*``) is not a placeholder; empty is.
         return not (raw and raw != inner)
+    # Entire value only — never a substring test. Trailing secrets after a
+    # placeholder (``[REDACTED:x]stillsecret``) must still flag.
+    if _REDACTED_PLACEHOLDER_RE.fullmatch(inner) is not None:
+        return True
     if inner.startswith("<") and inner.endswith(">"):
         return True
     if inner.startswith("${") and inner.endswith("}"):
@@ -759,16 +793,26 @@ def _card_spans(piece: str) -> list[tuple[int, int]]:
 
     Date prefixes (`2026-12-23 4111…`) and expiry-before-PAN (`12/27 4111…`)
     still redact: `/` is not a card grouping, so the PAN is a new start.
+    ISO-date-shaped groups (YYYY-MM-DD, DD/MM/YYYY) are not card digits.
     """
     found: list[tuple[int, int]] = []
+    dates = [(m.start(), m.end()) for m in _DATE_SHAPED_RE.finditer(piece)]
+
+    def in_date(g: re.Match[str]) -> bool:
+        return any(a <= g.start() and g.end() <= b for a, b in dates)
+
     groups = list(re.finditer(r"\d+", piece))
     for i, start_g in enumerate(groups):
+        if in_date(start_g):
+            continue
         acc = 0
         parts: list[str] = []
         chosen_end: int | None = None
         prev_end = start_g.start()
         for group in groups[i:]:
             if group is not start_g:
+                if in_date(group):
+                    break
                 gap = piece[prev_end : group.start()]
                 if not gap or _CARD_GAP_RE.fullmatch(gap) is None:
                     break
@@ -784,13 +828,23 @@ def _card_spans(piece: str) -> list[tuple[int, int]]:
     return found
 
 
-def _password_token(match: re.Match[str]) -> tuple[str, bool, int]:
+def _password_token(match: re.Match[str], text: str | None = None) -> tuple[str, bool, int]:
     """Return (token, quoted, match_end) with trailing delimiters excluded from the span."""
     end = match.end()
     if match.groupdict().get("qval") is not None:
         return match.group("qval") or "", True, end
     uval = match.groupdict().get("uval")
     if uval is not None:
+        # .env-style KEY=value: take the value to whitespace so `abc;def` is kept.
+        sep = match.groupdict().get("sep") or ""
+        if text is not None and sep == "=":
+            start = match.start("uval")
+            i = match.end("uval")
+            n = len(text)
+            while i < n and text[i] not in " \t\r\n":
+                i += 1
+            uval = text[start:i]
+            end = i
         trimmed = _trim_trailing_delims(uval)
         end -= len(uval) - len(trimmed)
         return trimmed, False, end
@@ -911,6 +965,8 @@ def _collect_spans(
                 add(match.start(), match.end(), rule)
         for match in PAN_RE.finditer(piece):
             add(match.start(), match.end(), "pan")
+        for match in PAN_LABELED_RE.finditer(piece):
+            add(match.start(), match.end(), "pan")
         for pattern in (AADHAAR_LABELED_RE, AADHAAR_GROUPED_RE):
             for match in pattern.finditer(piece):
                 if _inside_spans(uuid_hex, origin + match.start(), origin + match.end()):
@@ -921,32 +977,21 @@ def _collect_spans(
         for match in AWS_SECRET_ASSIGN_RE.finditer(piece):
             add(match.start(), match.end(), "aws_secret_access_key")
         for match in ASSIGNED_SECRET_RE.finditer(piece):
-            token = match.group(1)
+            token = match.group("secret")
             if _is_placeholder_secret(token):
                 continue
             if _shannon(token) >= 4.0 and len(token) >= 24:
                 add(match.start(), match.end(), "high_entropy_secret")
         for match in PASSWORD_ASSIGN_RE.finditer(piece):
-            token, quoted, end = _password_token(match)
+            token, quoted, end = _password_token(match, piece)
             fullkey = match.group("fullkey")
             sep = match.groupdict().get("sep") or ":"
             if _is_skipped_password_value(token, fullkey=fullkey, quoted=quoted, sep=sep):
                 continue
             add(match.start(), end, "password_assignment")
-        for match in PASSWORD_IS_RE.finditer(piece):
-            token = match.group("uval")
-            if _is_skipped_password_value(token, fullkey="password", quoted=False):
-                continue
-            add(match.start(), match.end(), "password_assignment")
         for match in PASSWORD_FLAG_RE.finditer(piece):
             token = match.group("uval")
             if _is_skipped_password_value(token, fullkey="password", quoted=False):
-                continue
-            add(match.start(), match.end(), "password_assignment")
-        for match in PASSWORD_TABLE_RE.finditer(piece):
-            token = match.group("uval")
-            fullkey = match.group("fullkey")
-            if _is_skipped_password_value(token, fullkey=fullkey, quoted=False):
                 continue
             add(match.start(), match.end(), "password_assignment")
         for match in AUTH_HEADER_RE.finditer(piece):
@@ -954,9 +999,20 @@ def _collect_spans(
             if _is_placeholder_secret(token):
                 continue
             add(match.start("tok"), match.end("tok"), "auth_header")
+        for match in AUTH_BEARER_VALUE_RE.finditer(piece):
+            token = match.group("tok")
+            if _is_placeholder_secret(token):
+                continue
+            add(match.start("tok"), match.end("tok"), "auth_header")
         for match in BANK_ACCOUNT_RE.finditer(piece):
+            digits = match.group("acct")
+            if _is_placeholder_secret(digits):
+                continue
             add(match.start(), match.end(), "bank_account")
         for match in URL_USERINFO_RE.finditer(piece):
+            token = match.group("pass")
+            if _is_placeholder_secret(token):
+                continue
             add(match.start("pass"), match.end("pass"), "url_userinfo")
         for match in EMAIL_RE.finditer(piece):
             email = match.group(0)
