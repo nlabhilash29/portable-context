@@ -369,6 +369,16 @@ def _positive() -> list[str]:
         "pass" + "word: ***, rotated to " + _LEAK,
         "| pass" + "word | *** | " + _LEAK + " |",
         "pass" + "word: null, " + ("see " * 20) + _LEAK,
+        # review 18
+        "pass" + 'word: "TBD" "' + _LEAK + '"',
+        "pass" + "word: \"n/a\" '" + _LEAK + "'",
+        "pass" + 'word: "?" "' + _LEAK + '"',
+        "pass" + 'word: "unknown" "' + _LEAK + '"',
+        "**pass" + 'word:** "n/a" "' + _LEAK + '"',
+        "pass" + 'word: "TBD" } ' + _LEAK,
+        "pass" + 'word: "n/a"} ' + _LEAK,
+        '{"pass' + 'word": "TBD"} ' + _LEAK,
+        "pass" + 'word: "null" "' + _LEAK + '"',
     ]
 
 
@@ -473,6 +483,8 @@ def _benign() -> list[str]:
         '{"pass' + 'word": null}',
         "pass" + "word: null # see docs",
         "pass" + "word: ***",
+        '{"pass' + 'word": "TBD"}',
+        "pass" + 'word: "n/a"}',
     ]
 
 

@@ -378,6 +378,7 @@ SCHEMA_WORDS = frozenset(
         "secretstr",
     }
 )
+_BARE_PLACEHOLDER_ISH = frozenset({"n/a", "tbd", "unknown", "?"})
 TYPE_ANNOTATION_RE = re.compile(
     r"(?i)^(?:str|string|bytes|secretstr|optional\[[^\]]+\])$"
 )
@@ -761,6 +762,8 @@ def _password_skip_kind(
     core = inner.rstrip(" \t|;.")
     if _is_placeholder_secret(value):
         return "placeholder"
+    if _is_bare_placeholder_ish(value) or inner.lower() in _BARE_PLACEHOLDER_ISH:
+        return "placeholder"
     if (
         inner.lower() in YAML_JSON_LITERALS
         or core.lower() in YAML_JSON_LITERALS
@@ -906,7 +909,6 @@ def _word_is_leftover_skip(token: str) -> bool:
     )
 
 
-_BARE_PLACEHOLDER_ISH = frozenset({"n/a", "tbd", "unknown", "?"})
 _REST_SCAN_KINDS = frozenset({"placeholder", "literal", "schema", "var"})
 
 
@@ -997,21 +999,70 @@ def _unpunctuated_rest_start(text: str, value_end: int) -> int | None:
     return i
 
 
-def _credential_like_line_rest(text: str, start: int) -> tuple[int, int] | None:
-    n = len(text)
-    nl = text.find("\n", start)
-    line_end = n if nl == -1 else nl
-    if line_end > start and text[line_end - 1] == "\r":
+def _cred_spans_on_line(text: str, line_start: int, line_end: int) -> list[tuple[int, int]]:
+    """Credential-like leftover tokens on one physical line. Computed once."""
+    if line_end > line_start and text[line_end - 1] == "\r":
         line_end -= 1
-    window_end = min(line_end, start + _LEFTOVER_WINDOW)
-    if not _remainder_may_contain_cred(text[start:window_end]):
-        return None
+    spans: list[tuple[int, int]] = []
+    pos = line_start
+    while pos < line_end:
+        while pos < line_end and text[pos] in " \t,;()'\"|#":
+            if text[pos] == "#":
+                return spans
+            pos += 1
+        if pos >= line_end:
+            break
+        tok = re.match(r"[^\s,;()]+", text[pos:line_end])
+        if tok is None:
+            break
+        raw = tok.group(0)
+        trimmed = _trim_trailing_delims(raw)
+        if not _word_is_leftover_skip(trimmed) and _word_is_credential_like(trimmed):
+            spans.append((pos, pos + len(trimmed)))
+        pos += len(raw)
+    return spans
+
+
+def _first_cred_after(
+    spans: list[tuple[int, int]], pos: int, window_end: int
+) -> tuple[int, int] | None:
+    i = bisect.bisect_left(spans, (pos, -1))
+    n = len(spans)
+    while i < n and spans[i][0] < window_end:
+        if spans[i][0] >= pos:
+            return spans[i]
+        i += 1
+    return None
+
+
+def _leftover_hit(
+    text: str,
+    pos: int,
+    line_end: int,
+    window_end: int,
+    *,
+    single_eol: bool,
+    cred_spans: list[tuple[int, int]] | None,
+) -> tuple[int, int] | None:
+    if cred_spans is not None:
+        hit = _first_cred_after(cred_spans, pos, window_end)
+        if hit is not None:
+            return hit
+        if not single_eol:
+            return None
     return _flag_leftover_tokens(
-        text, start, line_end, window_end, single_eol=False
+        text, pos, line_end, window_end, single_eol=single_eol
     )
 
 
-def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
+def _leftover_span(
+    text: str,
+    value_end: int,
+    cred_spans: list[tuple[int, int]] | None = None,
+    *,
+    quoted: bool = False,
+    skip_kind: str | None = None,
+) -> tuple[int, int] | None:
     """Leftover after a value plus ``.``, ``,``, ``;`` or ``|``.
 
     A single leftover token that ends the line (whitespace, quote, table
@@ -1020,7 +1071,8 @@ def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
     flags credential-like tokens (len>=8 with a letter and a digit,
     len>=10 mixed case, or a 6–8 digit token that is not a 4-digit year).
     After a comma, ``)``/``}``/``]`` close only when the rest is more of
-    those delimiters and whitespace.
+    those delimiters and whitespace. After a quoted benign value, ``"``
+    ``'`` ``}`` ``]`` start leftover rather than closing the assignment.
     """
     n = len(text)
     nl = text.find("\n", value_end)
@@ -1030,10 +1082,21 @@ def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
     i = value_end
     while i < line_end and text[i] in " \t":
         i += 1
-    while i < line_end and text[i] in _LEAD_CLOSERS:
+    while i < line_end and text[i] == ")":
         i += 1
         while i < line_end and text[i] in " \t":
             i += 1
+    if i < line_end and text[i] in "\"'}]":
+        if quoted or skip_kind in _REST_SCAN_KINDS or skip_kind in _SOFT_PASSWORD_SKIP:
+            window_end = min(line_end, i + _LEFTOVER_WINDOW)
+            return _leftover_hit(
+                text,
+                i,
+                line_end,
+                window_end,
+                single_eol=True,
+                cred_spans=cred_spans,
+            )
     if i >= line_end or text[i] == "#" or text[i] not in _LEFTOVER_PUNCT:
         glued = _glued_punct_index(text, value_end)
         if glued is None:
@@ -1071,8 +1134,13 @@ def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
             i += 1
         if i >= window_end or text[i] == "#":
             return None
-    return _flag_leftover_tokens(
-        text, i, line_end, window_end, single_eol=not assign_tail
+    return _leftover_hit(
+        text,
+        i,
+        line_end,
+        window_end,
+        single_eol=not assign_tail,
+        cred_spans=cred_spans,
     )
 
 
@@ -1454,6 +1522,18 @@ def _collect_spans(
     def add(start: int, end: int, rule: str) -> None:
         spans.append((origin + start, origin + end, rule))
 
+    cred_cache: dict[int, list[tuple[int, int]]] = {}
+
+    def line_creds(idx: int) -> list[tuple[int, int]]:
+        ls = piece.rfind("\n", 0, idx) + 1
+        got = cred_cache.get(ls)
+        if got is None:
+            nl = piece.find("\n", ls)
+            le = len(piece) if nl == -1 else nl
+            got = _cred_spans_on_line(piece, ls, le)
+            cred_cache[ls] = got
+        return got
+
     if run_single:
         for rule, pattern in SECRET_PATTERNS:
             if rule == "private_key":
@@ -1491,7 +1571,10 @@ def _collect_spans(
             kind = _password_skip_kind(
                 token, fullkey=fullkey, quoted=quoted, sep=sep
             )
-            leftover = _leftover_span(piece, end)
+            creds = line_creds(end)
+            leftover = _leftover_span(
+                piece, end, creds, quoted=quoted, skip_kind=kind
+            )
             if token == "\\" and leftover is None:
                 continue
             if "\n" in raw or "\\n" in raw:
@@ -1504,10 +1587,17 @@ def _collect_spans(
                 if rest_at is None and ish:
                     rest_at = end
                 if rest_at is not None and (kind in _REST_SCAN_KINDS or ish):
-                    rest = _credential_like_line_rest(piece, rest_at)
+                    nl = piece.find("\n", rest_at)
+                    line_end = len(piece) if nl == -1 else nl
+                    window_end = min(line_end, rest_at + _LEFTOVER_WINDOW)
+                    rest = _first_cred_after(creds, rest_at, window_end)
             if kind is not None:
                 if leftover is not None and kind in _SOFT_PASSWORD_SKIP:
                     add(leftover[0], leftover[1], "password_assignment")
+                elif leftover is not None and kind in _REST_SCAN_KINDS:
+                    opener = piece[end : leftover[0]]
+                    if any(ch in opener for ch in "\"'}]"):
+                        add(leftover[0], leftover[1], "password_assignment")
                 elif rest is not None and kind in _REST_SCAN_KINDS:
                     add(rest[0], rest[1], "password_assignment")
                 continue
