@@ -456,6 +456,14 @@ def _positive() -> list[str]:
         "pass" + "word: ${PW}-" + _LEAK,
         '"' + "password" + '":`${PW}`]' + "Tr0u" + "b4dor3x} extra",
         '"' + "password" + '":null' + _LEAK,
+        # review 27
+        "pass" + "word: null --" + _LEAK + "=1",
+        "pass" + "word: null -" + _LEAK + "=foo",
+        "pass" + "word: null --" + _LEAK + "Q9=out.txt",
+        "pass" + "word: null @" + _LEAK + "=1",
+        "cmd --" + "password null --tok" + "en=" + _LEAK + "Q9",
+        "cmd --" + "password null --out=/tmp/" + _LEAK + "Q9.txt",
+        "- auth_" + "token = " + _LEAK + " # -" + _LEAK + "=1",
     ]
 
 
@@ -606,6 +614,15 @@ def _benign() -> list[str]:
         "cmd --" + "password null --output=out1.txt",
         "pass" + "word: null @timeout=30",
         "--port=5432",
+        # review 27
+        "cmd --" + "password null --output=/tmp/out1.txt",
+        "cmd --" + "password null --config=/etc/app/out1.txt",
+        "cmd --" + "password null --log-file=/var/log/app2.log",
+        "cmd --" + "password null --tag=release-2026-12",
+        "cmd --" + "password null --image=myrepo/app:1.2.3",
+        "cmd --" + "password null --since=2026-12-24T10:00",
+        "curl --" + "password null --data @payload1.json",
+        "curl --" + "password null -d @body2.json https://example.com",
     ]
 
 

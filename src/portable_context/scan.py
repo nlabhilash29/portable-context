@@ -931,12 +931,14 @@ def _token_might_be_credential_like(token: str) -> bool:
     return False
 
 
-def _dash_option_value(token: str) -> str | None:
-    """Value of ``--name`` / ``--name=value`` / ``@name=value``, or None.
+_OPTION_VAL_SPLIT_RE = re.compile(r"[/:\-.]+")
 
-    ``-9876543`` is a glued leftover, not a CLI option. ``-Zq7mKp2x`` /
-    ``--Zq7mKp2x`` (credential-like body, no ``=``) is leftover, not ``--name``.
-    ``--name=value`` is judged by the value in the leftover pass.
+
+def _dash_option_parts(token: str) -> tuple[str, str] | None:
+    """Return ``(name, value)`` for ``--name`` / ``-name=value`` / ``@name=value``.
+
+    ``-9876543`` is a glued leftover, not a CLI option. ``@file.json`` without
+    ``=`` is a curl file ref (empty name, path value).
     """
     s = token.strip().strip("'\"")
     if s.startswith("-"):
@@ -944,25 +946,69 @@ def _dash_option_value(token: str) -> str | None:
         if not body or body[0].isdigit():
             return None
         if "=" in body:
-            return body.split("=", 1)[1]
-        return ""
-    if s.startswith("@") and "=" in s[1:]:
-        key, _, val = s[1:].partition("=")
-        if key and key[0].isalpha():
-            return val
+            name, _, val = body.partition("=")
+            return name, val
+        return body, ""
+    if s.startswith("@"):
+        rest = s[1:]
+        if not rest:
+            return None
+        if "=" in rest:
+            name, _, val = rest.partition("=")
+            if name and name[0].isalpha():
+                return name, val
+            return None
+        if rest[0].isalpha():
+            return "", rest
     return None
 
 
-def _option_value_is_leftover_cred(val: str) -> bool:
-    """CLI option values: filenames like ``out1.txt`` stay clean."""
+def _option_value_segments(val: str) -> list[str]:
     stripped = _strip_leftover_token(val)
+    if stripped.startswith("@"):
+        stripped = stripped[1:]
     if not stripped:
-        return False
-    if "." in stripped:
-        return any(
-            part and _word_is_credential_like(part) for part in stripped.split(".")
-        )
-    return _word_is_credential_like(stripped)
+        return []
+    if _OPTION_VAL_SPLIT_RE.search(stripped):
+        return [part for part in _OPTION_VAL_SPLIT_RE.split(stripped) if part]
+    return [stripped]
+
+
+def _option_value_is_leftover_cred(val: str) -> bool:
+    """CLI option values: paths, tags, timestamps, and ``out1.txt`` stay clean.
+
+    Split on ``/ : - .`` and flag if any segment is credential-like, so
+    ``Zq7mKp2xQ9`` in ``/tmp/Zq7mKp2xQ9.txt`` still flags.
+    """
+    return any(_word_is_credential_like(part) for part in _option_value_segments(val))
+
+
+def _at_file_is_leftover_cred(path: str) -> bool:
+    """Curl ``@file``: leftover if a path segment is mixed-case or 6–8 digits.
+
+    Lowercase stems like ``payload1.json`` stay clean; ``@Zq7mKp2x.json`` flags.
+    """
+    for part in _option_value_segments(path):
+        if part.isdigit() and 6 <= len(part) <= 8:
+            return True
+        if _word_is_credential_like(part) and re.search(r"[A-Z]", part) and re.search(
+            r"[a-z]", part
+        ):
+            return True
+    return False
+
+
+def _cli_option_is_leftover_cred(name: str, val: str) -> bool:
+    """Leftover if the option name or the value is credential-like."""
+    if name and (
+        _word_is_credential_like(name) or _option_value_is_leftover_cred(name)
+    ):
+        return True
+    if val:
+        if not name:
+            return _at_file_is_leftover_cred(val)
+        return _option_value_is_leftover_cred(val)
+    return False
 
 
 def _word_is_credential_like(token: str) -> bool:
@@ -1067,15 +1113,10 @@ def _line_cred_starts(text: str, line_start: int, line_end: int) -> list[int]:
         ):
             pos = j
             continue
-        opt_val = _dash_option_value(raw_tok)
-        if opt_val is not None:
-            body = raw_tok.strip().strip("'\"").lstrip("-")
-            if "=" in body:
-                # --name=value: leftover only when the value is credential-like.
-                if opt_val and _option_value_is_leftover_cred(opt_val):
-                    starts.append(pos)
-            elif _word_is_credential_like(body):
-                # --name / -name: skip only when the body is not credential-like.
+        opt_parts = _dash_option_parts(raw_tok)
+        if opt_parts is not None:
+            name, val = opt_parts
+            if _cli_option_is_leftover_cred(name, val):
                 starts.append(pos)
             pos = j
             continue
