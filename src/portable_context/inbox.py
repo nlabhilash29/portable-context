@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -180,6 +181,10 @@ def apply_proposal(instance_root: Path, proposal_path: Path) -> Path:
             raise ValueError(
                 f"refusing to supersede: new id {ident!r} equals a superseded id"
             )
+        if existing is not None:
+            raise ValueError(
+                f"refusing to supersede: new id {ident!r} already exists at {existing}"
+            )
         if dest.exists():
             occupying = parse_concept(dest)
             occ_id = occupying.id if occupying is not None else None
@@ -211,8 +216,11 @@ def apply_proposal(instance_root: Path, proposal_path: Path) -> Path:
     dest = destination_for(concept_meta, instance_root)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists() and not existing:
-        # disambiguate
-        dest = dest.with_name(dest.stem + "-" + today.replace("-", "") + dest.suffix)
+        occupying = parse_concept(dest)
+        occ_id = occupying.id if occupying is not None else None
+        if occ_id is None or occ_id != ident:
+            label = occ_id if occ_id is not None else "a different file"
+            raise ValueError(f"refusing to write: {dest} is occupied by {label}")
     dest.write_text(dump_frontmatter(concept_meta, body), encoding="utf-8")
     _archive_proposal(instance_root, proposal_path)
     return dest
@@ -229,12 +237,28 @@ def _archive_proposal(instance_root: Path, proposal_path: Path) -> None:
     shutil.move(str(proposal_path), str(target))
 
 
+_INBOX_STEM = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{4})-(.*)$")
+
+
+def _inbox_sort_key(path: Path) -> tuple[str, str, int]:
+    stem = path.stem
+    match = _INBOX_STEM.match(stem)
+    if not match:
+        return (stem, "", 0)
+    stamp, rest = match.group(1), match.group(2)
+    suffix = re.match(r"^(.*)-(\d+)$", rest)
+    if suffix:
+        return (stamp, suffix.group(1), int(suffix.group(2)))
+    return (stamp, rest, 0)
+
+
 def list_inbox(instance_root: Path) -> list[Path]:
     folder = instance_root / "inbox"
     if not folder.is_dir():
         return []
-    return sorted(
+    items = [
         p
         for p in folder.glob("*.md")
         if p.is_file() and p.parent.name != "applied"
-    )
+    ]
+    return sorted(items, key=_inbox_sort_key)

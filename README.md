@@ -26,22 +26,25 @@ path**; anything outside them relies on review. Enforcement is regex + entropy
 | Distill | Transcript is redacted **before** it is sent to the provider; LLM output is redacted **before** the inbox file is written |
 | `pctx inbox propose` / MCP `propose_update` | Redact-then-write (same function); proposals are never applied automatically |
 | `pctx inbox apply` | Hard gate: refuse if any finding remains |
+| `pctx compile` | Hard gate: scans CORE.md, ChatGPT paste, and `.rulesync` rule content **before writing**; any finding is a hard error |
 | Pre-commit | Instance template runs `pctx scan --path .` **after** `pre-commit install`; `--no-verify` bypasses it |
-| CI | Push/PR workflows run `pctx scan` and fail on findings — this is the always-on gate |
+| CI | Push/PR workflows run `pctx scan` and fail on findings — this is the always-on gate. Undeclared binaries (`.pdf` / archives / images / office) fail unless listed in `scanners/binary-allow.txt` |
 | Public-repo denylist | `pctx scan --public` adds name/employer denylist (this framework clone) |
 
 Detected categories (always, including instance `pctx scan --path .`):
 
-- API keys/tokens: `sk-` / `sk-proj-` / `sk-svcacct-`, `sk-ant-`, `ghp_` / `gho_` / `ghu_` / `ghr_` / `ghs_`, `github_pat_`, `AKIA`, Slack `xox[baprs]-`, Google `AIza` (35), Groq `gsk_`, Hugging Face `hf_`, xAI `xai-`, JWTs (`eyJ…`). JSON-escaped `\n`/`\r`/`\t` counts as a token boundary
+- API keys/tokens: `sk-` / `sk-proj-` / `sk-svcacct-`, `sk-ant-`, `ghp_` / `gho_` / `ghu_` / `ghr_` / `ghs_`, `github_pat_`, `AKIA` / `ASIA`, Slack `xox[baprs]-`, Google `AIza` (35), Groq `gsk_`, Hugging Face `hf_`, xAI `xai-`, Stripe `sk_live_` / `rk_live_`, GitLab `glpat-`, npm `npm_`, Google OAuth `ya29.`, JWTs (`eyJ…`). JSON-escaped `\n`/`\r`/`\t` counts as a token boundary
 - AWS secret-access-key assignments (`aws_secret_access_key` followed by `=` and a 40-char value)
-- `password` / `passwd` / `pwd` / `secret` / `secret key` / `api key` / `access key` / `auth token` assignments (spaces or `_`/`-`; JSON; YAML `|`/`>` block scalars and dash-item sequences). Skips YAML/JSON literals, placeholders, `$NAME`/`${NAME}`/`$(cmd)`, shell `PWD=`, env lookups, type names, and a short schema-word list. Ordinary English after those keys is a finding — rephrase
+- `password` / `passwd` / `pwd` / `*_PASS` / `*_PWD` / `secret` / `secret key` / `api key` / `access key` / `auth token` / `*_token` / `access token` / `refresh token` / `api token` assignments (spaces, `_`/`-`, camelCase; `=>` and spaced hyphen separators; JSON; YAML `|`/`>` block scalars and dash-item sequences). Skips YAML/JSON literals, placeholders, `$NAME`/`${NAME}`/`$(cmd)`, path-like PWD equals (`/` `~` `$` `.` only), env lookups without a second quoted literal, type names, and a short schema-word list. Ordinary English after those keys is a finding — rephrase
 - URL userinfo passwords (after `://`, including empty username `redis://:` then password then `@host`)
 - Private keys (`BEGIN`/`END` PEM/PGP blocks, including JSON-escaped newlines). Overlapping spans are merged (union)
 - High-entropy values assigned to secret-like keys
-- OTP / verification-code phrases (up to three short fillers including `for`/`login`/`is`/`code`/`sent`/`received`) followed by 4–8 digits, and digits-first forms (digits then “is your OTP”); markdown emphasis/backticks around the key or digits are still findings
-- Luhn-valid card numbers; PAN; labeled Aadhaar / Aadhar (`number` / `No.` / `is` / `card`)
-- Phones including `+91` and an optional trunk `0` before a 10-digit mobile; not 10-digit runs inside UUIDs or hex tokens ≥16 chars that contain a–f
-- Emails except `example.com` / `example.org` / `example.net`, `@2x.png`-style assets, `git@host` remotes, and `user@host:` paths that contain `/` or start with `~`
+- OTP / verification-code phrases (up to five words between keyword and 4–8 digits, JSON `"otp": "…"`, underscore keys); markdown emphasis/backticks around the key or digits are still findings
+- Luhn-valid card numbers (13–19 digit prefixes on group boundaries); case-insensitive PAN; labeled Aadhaar / Aadhar (`number` / `No.` / `is` / `card`)
+- Phones including `+91`, 3-3-4 groups, parenthesized NANP / `+44 (0)…`, international `+<cc>` E.164, and an optional trunk `0` before a 10-digit mobile; not 10-digit runs inside UUIDs or hex tokens ≥16 chars that contain a–f
+- Bank account labels (`Bank account:`, `Acct:`, `account number is`, `account_number`, `accountNumber`) with 8+ digits
+- Authorization Bearer / Basic tokens (including quoted JSON/Python keys); password-is prose; CLI password option flags
+- Emails except `example.com` / `example.org` / `example.net`, `@2x.png`-style assets, `git@host` remotes, and `user@host:` with no whitespace after the colon and a path-shaped first token
 - Instance `privacy.deny_patterns_extra` from `context.yaml`
 
 **Limits:** unknown token formats are not detected. Regex cannot recognise

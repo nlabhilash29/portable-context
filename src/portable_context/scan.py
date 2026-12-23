@@ -60,7 +60,11 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("github_pat", re.compile(_B + r"ghp_[A-Za-z0-9]{36}\b")),
     ("github_token", re.compile(_B + r"gh[ours]_[A-Za-z0-9]{36}\b")),
     ("github_fine_grained_pat", re.compile(_B + r"github_pat_[A-Za-z0-9_]{20,}\b")),
-    ("aws_access_key", re.compile(_B + r"AKIA[0-9A-Z]{16}\b")),
+    ("aws_access_key", re.compile(_B + r"A(?:KIA|SIA)[0-9A-Z]{16}\b")),
+    ("stripe_api_key", re.compile(_B + r"(?:sk|rk)_live_[A-Za-z0-9]{20,}\b")),
+    ("gitlab_pat", re.compile(_B + r"glpat-[A-Za-z0-9_-]{20,}\b")),
+    ("npm_token", re.compile(_B + r"npm_[A-Za-z0-9]{20,}\b")),
+    ("google_oauth_token", re.compile(_B + r"ya29\.[A-Za-z0-9_-]{20,}\b")),
     ("slack_token", re.compile(_B + r"xox[baprs]-[A-Za-z0-9-]{10,}\b")),
     ("google_api_key", re.compile(_B + r"AIza[0-9A-Za-z_-]{35}\b")),
     ("groq_api_key", re.compile(_B + r"gsk_[A-Za-z0-9]{20,}\b")),
@@ -83,17 +87,20 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
                 [
                     r"(?i)",
                     _MK,
+                    r"[\"']?",
                     _B,
                     r"(?:(?:your|my)\s+){0,1}(?:one[ -]?time (?:password|passcode|code)|",
-                    r"onetime (?:password|passcode|code)|otp|",
+                    r"onetime (?:password|passcode|code)|otp(?:_code)?|login_otp|",
                     r"verification code|verify(?:ification)? code)",
+                    r"[\"']?",
                     _MK,
-                    r"(?:[:\s]{1,10}(?:",
-                    _OTP_FILLERS,
-                    r")){0,3}",
-                    r"[:\s]{1,10}",
+                    r"(?:[\s:=]{1,10}(?:[A-Za-z][A-Za-z'-]{0,24})){0,5}",
+                    r"[\s:=]{1,10}",
                     _MK,
-                    r"[:\s]{0,10}\d{4,8}\b",
+                    r"[\s:=]{0,10}",
+                    r"[\"']?",
+                    r"\d{4,8}\b",
+                    r"[\"']?",
                     _MK,
                 ]
             )
@@ -120,7 +127,7 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ),
 ]
 
-PAN_RE = re.compile(_B + r"[A-Z]{5}[0-9]{4}[A-Z]\b")
+PAN_RE = re.compile(_B + r"[A-Za-z]{5}[0-9]{4}[A-Za-z]\b")
 # Labeled Aadhaar with short fillers; unlabeled grouped 4-4-4 is fail-closed.
 AADHAAR_LABELED_RE = re.compile(
     r"(?i)(?:aadha?ar|uidai)(?:[\s.:-]{0,10}(?:number|no\.?|is|num|id|#|card)){0,3}[\s.:-]{0,10}"
@@ -139,17 +146,26 @@ PHONE_RE = re.compile(
     r"|(?<!\d)\(?\+91\)?[\s.-]*\(?[6-9]\d{4}\)?[\s.-]*\d{5}(?!\d)"
     r"|(?<!\d)\+91[\s-]?[6-9]\d{9}(?!\d)"
     r"|(?<!\d)91[\s-]?[6-9]\d{4}[\s-]?\d{5}(?!\d)"
+    r"|(?<!\d)(?:\+91[\s.-]*)?[6-9]\d{2}[\s.-]\d{3}[\s.-]\d{4}(?!\d)"
+    r"|(?<!\d)\+[1-9]\d{0,2}[-.\s]*\(?0?\)?[-.\s]*\d{1,4}(?:[-.\s]+\d{2,4}){2,4}(?!\d)"
+    r"|(?<!\d)\+[1-9]\d{6,14}(?!\d)"
     r"|(?<!\d)0?[6-9]\d{4}[\s-]\d{5}(?!\d)"
     r"|(?<!\d)0?[6-9]\d{9}(?!\d)"
     r")"
 )
+_ASSIGN_SEP = r"(?:=>|[:=]|[ \t]-[ \t])"
 _ASSIGN_KEY = (
-    r"password|passwd|pwd|secret[ _-]?key|api[ _-]?key|"
-    r"auth[ _-]?token|access[ _-]?key|secret"
+    r"password|passwd|pwd|"
+    r"(?<=[_-])pass(?![A-Za-z])|"
+    r"secret[ _-]?key|api[ _-]?key|access[ _-]?key|"
+    r"auth[ _-]?token|access[ _-]?token|refresh[ _-]?token|api[ _-]?token|"
+    r"(?<=[_-])token(?![sA-Za-z])|"
+    r"secret"
 )
 _ASSIGN_QUOT = r'(?:\\"|\\\'|"|\')'
 _NAME_SEGS = r"(?:[A-Za-z0-9]+[_-]){0,6}[A-Za-z0-9]{0,16}"
-_UVAL = r"[^\s,;]+"
+# Commas allowed only inside a single (...) so getenv/get second args stay in the value.
+_UVAL = r"(?:[^\s,;()]+(?:\([^)]*\))?)+"
 ASSIGNED_SECRET_RE = re.compile(
     "".join(
         [
@@ -159,10 +175,14 @@ ASSIGNED_SECRET_RE = re.compile(
             r"?",
             r"(?:",
             _NAME_SEGS,
-            r"(?:api[ _-]?key|auth[ _-]?token|secret[ _-]?key|access[ _-]?key|secret|password|passwd))",
+            r"(?:",
+            _ASSIGN_KEY,
+            r"))",
             _ASSIGN_QUOT,
             r"?",
-            r"[ \t]{0,10}[:=][ \t]{0,10}",
+            r"[ \t]{0,10}",
+            _ASSIGN_SEP,
+            r"[ \t]{0,10}",
             _ASSIGN_QUOT,
             r"?([A-Za-z0-9/+=_\-.]{24,})",
             _ASSIGN_QUOT,
@@ -192,11 +212,12 @@ PASSWORD_ASSIGN_RE = re.compile(
             r"(?P<rq>",
             _ASSIGN_QUOT,
             r")?",
+            r"[ \t]{0,10}(?P<sep>=>|[:=]|[ \t]-[ \t])[ \t]{0,10}",
             r"(?:",
-            r"[ \t]{0,10}[:=][ \t]{0,10}(?:\n[ \t]{0,10})?(?P<vq>",
+            r"(?:\n[ \t]{0,10})?(?P<vq>",
             _ASSIGN_QUOT,
             r")(?P<qval>(?:\\.|[^\n\\])*?)(?P=vq)",
-            r"|[ \t]{0,10}[:=][ \t]{0,10}",
+            r"|",
             _MK,
             r"[ \t]{0,10}(?P<uval>",
             _UVAL,
@@ -210,7 +231,7 @@ PASSWORD_ASSIGN_RE = re.compile(
 PASSWORD_KEY_LINE_RE = re.compile(
     "".join(
         [
-            r"(?im)^(?P<indent>[ \t]{0,16})(?:-[ \t]{0,16})?",
+            r"(?im)(?:^|(?<=[\s{,;]))(?P<indent>[ \t]{0,16})(?:-[ \t]{0,16})?",
             r"(?P<lq>",
             _ASSIGN_QUOT,
             r")?",
@@ -238,6 +259,41 @@ _BLOCK_INDICATOR_RE = re.compile(r"^[|>][-+]?$")
 URL_USERINFO_RE = re.compile(
     r"(?i)\b[a-z][a-z0-9+.-]*://[^:@/\s'\"]*:(?P<pass>[^@/\s'\"]+)@"
 )
+AUTH_HEADER_RE = re.compile(
+    r"(?i)[\"']?authorization[\"']?[ \t]*[:=][ \t]*[\"']?(?:bearer|basic)[ \t]+"
+    r"(?P<tok>[^\"'\s]{8,})[\"']?"
+)
+PASSWORD_IS_RE = re.compile(
+    r"(?i)" + _BA + r"(?:password|passwd|pwd)\s+is\s+" + _MK + r"(?P<uval>" + _UVAL + r")"
+)
+PASSWORD_FLAG_RE = re.compile(
+    r"(?i)--(?:password|passwd|pwd)(?:[ \t]+|=)(?P<uval>" + _UVAL + r")"
+)
+PASSWORD_TABLE_RE = re.compile(
+    r"(?im)^[ \t]*\|[ \t]*"
+    + _MK
+    + r"(?P<fullkey>"
+    + _NAME_SEGS
+    + r"(?:"
+    + _ASSIGN_KEY
+    + r"))"
+    + _MK
+    + r"[ \t]*\|[ \t]*"
+    + _MK
+    + r"(?P<uval>"
+    + _UVAL
+    + r")"
+)
+BANK_ACCOUNT_RE = re.compile(
+    r"(?i)[\"']?(?:bank[ _-]?account|acct(?:ount)?|account[ _-]?number|"
+    r"accountNumber)[\"']?"
+    r"(?:[\s.:-]{0,10}(?:number|no\.?|is|#)){0,2}[\s.:-]{0,10}"
+    r"(?<!\d)(\d{8,18})(?!\d)"
+)
+_CARD_GAP_RE = re.compile(r"[ -]+")
+_PY_CTRL_LINE = re.compile(r"(?im)^[ \t]*(?:if|elif|else|while|for|return|assert)\b")
+_SECOND_STRING_ARG = re.compile(r"""[(\[][^)\],]*,\s*["'][^"']+["']""")
+_PWD_PATH_VAR = re.compile(r"^[/~$.]")
 UUID_RE = re.compile(
     r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
 )
@@ -288,10 +344,6 @@ VAR_REF_RE = re.compile(
     r")$"
 )
 
-PAN_ALLOW = {
-    "UTF8",
-}
-
 DENYLIST_SKIP_DIRS = {"scanners", ".git"}
 DENYLIST_SKIP_NAMES = {
     "public-denylist.txt",
@@ -299,6 +351,47 @@ DENYLIST_SKIP_NAMES = {
 }
 
 EXAMPLE_EMAIL_DOMAINS = frozenset({"example.com", "example.net", "example.org"})
+
+BLOCKED_BINARY_SUFFIXES = {
+    ".pdf",
+    ".zip",
+    ".tar",
+    ".gz",
+    ".tgz",
+    ".rar",
+    ".7z",
+    ".bz2",
+    ".xz",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".ico",
+    ".bmp",
+    ".tif",
+    ".tiff",
+    ".heic",
+    ".heif",
+    ".sqlite",
+    ".db",
+    ".pages",
+    ".numbers",
+    ".key",
+    ".docm",
+    ".xlsm",
+    ".pptm",
+    ".doc",
+    ".docx",
+    ".xls",
+    ".xlsx",
+    ".ppt",
+    ".pptx",
+    ".odt",
+    ".ods",
+    ".odp",
+}
+BINARY_ALLOW_NAMES = {"binary-allow.txt", "binary-allow.local.txt"}
 
 LINE_SCAN_LIMIT = 20 * 1024
 LINE_WINDOW = 4096
@@ -528,10 +621,6 @@ def decode_bytes(data: bytes) -> str:
     return decode_candidates(data)[0]
 
 
-def read_text_any(path: Path) -> str:
-    return decode_bytes(path.read_bytes())
-
-
 def _line_no(text: str, index: int) -> int:
     return text[:index].count("\n") + 1
 
@@ -560,7 +649,7 @@ def _is_skipped_email(email: str, text: str, end: int) -> bool:
             while i < len(rest) and rest[i] not in " \t\r\n":
                 i += 1
             path = rest[:i]
-            if "/" in path or path.startswith("~"):
+            if path.startswith("~") or path.startswith("/") or "/" in path:
                 return True
     return False
 
@@ -593,7 +682,17 @@ def _is_placeholder_secret(value: str) -> bool:
     return False
 
 
-def _is_skipped_password_value(value: str, *, fullkey: str, quoted: bool = False) -> bool:
+def _is_pure_env_lookup(inner: str) -> bool:
+    if not ENV_ACCESS_RE.fullmatch(inner):
+        return False
+    if _SECOND_STRING_ARG.search(inner):
+        return False
+    return True
+
+
+def _is_skipped_password_value(
+    value: str, *, fullkey: str, quoted: bool = False, sep: str = ":"
+) -> bool:
     inner = _strip_markup(value.strip().strip("'\""))
     if _is_placeholder_secret(value):
         return True
@@ -602,8 +701,8 @@ def _is_skipped_password_value(value: str, *, fullkey: str, quoted: bool = False
     if VAR_REF_RE.fullmatch(inner):
         return True
     if fullkey == "PWD":
-        return True
-    if not quoted and ENV_ACCESS_RE.fullmatch(inner):
+        return sep == "=" and bool(_PWD_PATH_VAR.match(inner))
+    if not quoted and _is_pure_env_lookup(inner):
         return True
     if TYPE_ANNOTATION_RE.fullmatch(inner):
         return True
@@ -655,6 +754,36 @@ def _trim_trailing_delims(value: str) -> str:
     return value
 
 
+def _card_spans(piece: str) -> list[tuple[int, int]]:
+    """Luhn-test 13–19 digit prefixes from every digit-group start.
+
+    Date prefixes (`2026-12-23 4111…`) and expiry-before-PAN (`12/27 4111…`)
+    still redact: `/` is not a card grouping, so the PAN is a new start.
+    """
+    found: list[tuple[int, int]] = []
+    groups = list(re.finditer(r"\d+", piece))
+    for i, start_g in enumerate(groups):
+        acc = 0
+        parts: list[str] = []
+        chosen_end: int | None = None
+        prev_end = start_g.start()
+        for group in groups[i:]:
+            if group is not start_g:
+                gap = piece[prev_end : group.start()]
+                if not gap or _CARD_GAP_RE.fullmatch(gap) is None:
+                    break
+            parts.append(group.group(0))
+            acc += len(group.group(0))
+            prev_end = group.end()
+            if acc > 19:
+                break
+            if 13 <= acc <= 19 and luhn_ok("".join(parts)):
+                chosen_end = group.end()
+        if chosen_end is not None:
+            found.append((start_g.start(), chosen_end))
+    return found
+
+
 def _password_token(match: re.Match[str]) -> tuple[str, bool, int]:
     """Return (token, quoted, match_end) with trailing delimiters excluded from the span."""
     end = match.end()
@@ -687,9 +816,13 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
     """Next-line values, YAML block scalars, same-indent sequences, comment skips."""
     spans: list[tuple[int, int, str]] = []
     for match in PASSWORD_KEY_LINE_RE.finditer(text):
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        if _PY_CTRL_LINE.match(text[line_start : match.end()]):
+            continue
         fullkey = match.group("fullkey")
         key_indent = match.group("indent") or ""
         is_eq = match.groupdict().get("eq") is not None
+        sep = "=" if is_eq else ":"
         block = match.groupdict().get("block")
         body_at = match.end()
         if body_at < len(text) and text[body_at] == "\r":
@@ -698,7 +831,7 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
             body_at += 1
         if block:
             last_end: int | None = None
-            first_token: str | None = None
+            first_val: str | None = None
             for _ls, line, next_pos in _iter_phys_lines(text, body_at):
                 stripped = line.strip()
                 if not stripped:
@@ -707,12 +840,14 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
                 indent = len(line) - len(line.lstrip(" \t"))
                 if indent <= len(key_indent):
                     break
-                if first_token is None:
-                    first_token = stripped
+                if first_val is None:
+                    first_val = stripped
                 last_end = next_pos
-            if last_end is None or first_token is None:
+            if last_end is None or first_val is None:
                 continue
-            if _is_skipped_password_value(first_token, fullkey=fullkey, quoted=False):
+            if _is_skipped_password_value(
+                first_val, fullkey=fullkey, quoted=False, sep=sep
+            ):
                 continue
             spans.append((match.start(), last_end, "password_assignment"))
             continue
@@ -725,14 +860,18 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
                 seq_indent, raw_val = seq.group(1), seq.group(2).strip()
                 if len(seq_indent) < len(key_indent):
                     break
-                if _is_skipped_password_value(raw_val, fullkey=fullkey, quoted=False):
+                if _is_skipped_password_value(
+                    raw_val, fullkey=fullkey, quoted=False, sep=sep
+                ):
                     break
                 spans.append((match.start(), ls + len(line.rstrip("\r")), "password_assignment"))
                 break
             lead = len(line) - len(line.lstrip(" \t"))
             rest = line.lstrip(" \t")
             if is_eq:
-                if _is_skipped_password_value(stripped, fullkey=fullkey, quoted=False):
+                if _is_skipped_password_value(
+                    stripped, fullkey=fullkey, quoted=False, sep=sep
+                ):
                     break
                 spans.append((match.start(), ls + len(line.rstrip("\r")), "password_assignment"))
                 break
@@ -740,7 +879,9 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
                 break
             if _MAPPING_CHILD_RE.match(rest):
                 break
-            if _is_skipped_password_value(stripped, fullkey=fullkey, quoted=False):
+            if _is_skipped_password_value(
+                stripped, fullkey=fullkey, quoted=False, sep=sep
+            ):
                 break
             spans.append((match.start(), ls + len(line.rstrip("\r")), "password_assignment"))
             break
@@ -769,18 +910,14 @@ def _collect_spans(
             for match in pattern.finditer(piece):
                 add(match.start(), match.end(), rule)
         for match in PAN_RE.finditer(piece):
-            if match.group(0)[:4] in PAN_ALLOW:
-                continue
             add(match.start(), match.end(), "pan")
         for pattern in (AADHAAR_LABELED_RE, AADHAAR_GROUPED_RE):
             for match in pattern.finditer(piece):
                 if _inside_spans(uuid_hex, origin + match.start(), origin + match.end()):
                     continue
                 add(match.start(), match.end(), "aadhaar")
-        for match in CARD_RE.finditer(piece):
-            digits = re.sub(r"\D", "", match.group(0))
-            if 13 <= len(digits) <= 19 and luhn_ok(digits):
-                add(match.start(), match.end(), "card")
+        for start, end in _card_spans(piece):
+            add(start, end, "card")
         for match in AWS_SECRET_ASSIGN_RE.finditer(piece):
             add(match.start(), match.end(), "aws_secret_access_key")
         for match in ASSIGNED_SECRET_RE.finditer(piece):
@@ -792,9 +929,33 @@ def _collect_spans(
         for match in PASSWORD_ASSIGN_RE.finditer(piece):
             token, quoted, end = _password_token(match)
             fullkey = match.group("fullkey")
-            if _is_skipped_password_value(token, fullkey=fullkey, quoted=quoted):
+            sep = match.groupdict().get("sep") or ":"
+            if _is_skipped_password_value(token, fullkey=fullkey, quoted=quoted, sep=sep):
                 continue
             add(match.start(), end, "password_assignment")
+        for match in PASSWORD_IS_RE.finditer(piece):
+            token = match.group("uval")
+            if _is_skipped_password_value(token, fullkey="password", quoted=False):
+                continue
+            add(match.start(), match.end(), "password_assignment")
+        for match in PASSWORD_FLAG_RE.finditer(piece):
+            token = match.group("uval")
+            if _is_skipped_password_value(token, fullkey="password", quoted=False):
+                continue
+            add(match.start(), match.end(), "password_assignment")
+        for match in PASSWORD_TABLE_RE.finditer(piece):
+            token = match.group("uval")
+            fullkey = match.group("fullkey")
+            if _is_skipped_password_value(token, fullkey=fullkey, quoted=False):
+                continue
+            add(match.start(), match.end(), "password_assignment")
+        for match in AUTH_HEADER_RE.finditer(piece):
+            token = match.group("tok")
+            if _is_placeholder_secret(token):
+                continue
+            add(match.start("tok"), match.end("tok"), "auth_header")
+        for match in BANK_ACCOUNT_RE.finditer(piece):
+            add(match.start(), match.end(), "bank_account")
         for match in URL_USERINFO_RE.finditer(piece):
             add(match.start("pass"), match.end("pass"), "url_userinfo")
         for match in EMAIL_RE.finditer(piece):
@@ -859,6 +1020,7 @@ def _json_ws_view(text: str) -> tuple[str, list[int]] | None:
 def _sensitive_one(
     text: str, extra: list[re.Pattern[str]]
 ) -> list[tuple[int, int, str]]:
+    # UUID/hex skip spans once per view (not per match).
     uuid_hex = _uuid_hex_spans(text)
     lines = text.splitlines(keepends=True)
     if not any(len(line) > LINE_SCAN_LIMIT for line in lines):
@@ -896,14 +1058,17 @@ def sensitive_spans(
 
 
 def _redact_join(text: str, spans: list[tuple[int, int, str]]) -> str:
+    """Apply every merged span. No slice-length or span-count cutoff."""
     if not spans:
         return text
     parts: list[str] = []
     last = 0
     for start, end, rule in spans:
+        if start < last:
+            continue
         parts.append(text[last:start])
         parts.append(f"[REDACTED:{rule}]")
-        last = end
+        last = max(last, end)
     parts.append(text[last:])
     return "".join(parts)
 
@@ -918,33 +1083,18 @@ def findings_from_text(
     for i, ch in enumerate(text):
         if ch == "\n":
             starts.append(i + 1)
-    line_excerpts: dict[int, str] = {}
     findings: list[Finding] = []
     for start, end, rule in spans:
         line = bisect.bisect_right(starts, start)
-        if line not in line_excerpts:
-            ls = starts[line - 1]
-            le = starts[line] - 1 if line < len(starts) else len(text)
-            overlapping = [
-                (max(s, ls), min(e, le), r) for s, e, r in spans if s < le and e > ls
-            ]
-            line_excerpts[line] = _redact_join(text[ls:le], [(s - ls, e - ls, r) for s, e, r in overlapping])
-        snippet = line_excerpts[line][:12]
         findings.append(
             Finding(
                 path=path,
                 rule=rule,
-                message=f"{rule} match: {snippet}…",
+                message=f"{rule} match: [REDACTED:{rule}]",
                 line=line,
             )
         )
     return findings
-
-
-def scan_text_secrets(
-    path: Path, text: str, extra: list[re.Pattern[str]] | None = None
-) -> list[Finding]:
-    return findings_from_text(path, text, extra=extra)
 
 
 def scan_public_policy(
@@ -986,13 +1136,77 @@ def scan_public_policy(
     return findings
 
 
+def load_binary_allow(root: Path) -> set[str]:
+    allowed: set[str] = set()
+    for name in BINARY_ALLOW_NAMES:
+        path = Path(root) / "scanners" / name
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            allowed.add(line.replace("\\", "/").lstrip("./"))
+    return allowed
+
+
+_NUL_PROBE = 8 * 1024
+
+
+def _is_blocked_binary(path: Path) -> bool:
+    suffix = path.suffix.lower()
+    name = path.name.lower()
+    if suffix in BLOCKED_BINARY_SUFFIXES:
+        return True
+    if name.endswith(".tar.gz") or name.endswith(".tar.bz2"):
+        return True
+    try:
+        with path.open("rb") as fh:
+            probe = fh.read(_NUL_PROBE)
+    except OSError:
+        return False
+    if not probe or b"\x00" not in probe:
+        return False
+    # UTF-16/32 BOM: text, scanned via decode_candidates.
+    if probe.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff", b"\xff\xfe", b"\xfe\xff")):
+        return False
+    return True
+
+
 def scan_tree(root: Path, *, public: bool = False) -> list[Finding]:
     root = Path(root).expanduser().resolve()
     findings: list[Finding] = []
     denylist = load_denylist() if public else []
     extra = load_extra_patterns(root)
+    allow_bin = load_binary_allow(root)
+    blocked_paths: set[Path] = set()
+
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(root).parts
+        if any(_should_skip_dir(p) for p in rel_parts):
+            continue
+        if not _is_blocked_binary(path):
+            continue
+        rel = path.relative_to(root).as_posix()
+        blocked_paths.add(path)
+        if rel in allow_bin or path.name in allow_bin:
+            continue
+        findings.append(
+            Finding(
+                path=path,
+                rule="blocked_binary",
+                message=(
+                    f"binary {rel} is not listed in scanners/binary-allow.txt"
+                ),
+                line=None,
+            )
+        )
 
     for path in iter_text_files(root):
+        if path in blocked_paths:
+            continue
         try:
             data = path.read_bytes()
         except OSError:

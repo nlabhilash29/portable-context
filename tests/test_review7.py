@@ -530,8 +530,8 @@ def test_skill_and_install_docs_match_actual_paths() -> None:
     assert "~/.claude/" + "portable-context" not in skill
     assert "~/.agents/" + "portable-context" not in skill
     assert "~/.claude/CLAUDE.md" in skill
-    assert "https://github.com/nlabhilash29/portable-context/" in skill
-    assert "docs/privacy.md" in skill
+    assert "https://github.com/nlabhilash29/portable-context/blob/main/docs/privacy.md" in skill
+    assert "mvp/framework-v1" not in skill
     assert "../../docs/privacy.md" not in skill
     assert (Path("docs") / "privacy.md").resolve().is_file()
 

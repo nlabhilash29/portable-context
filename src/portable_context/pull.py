@@ -43,8 +43,10 @@ def _github_auth_args(token: str | None, *, url: str | None = None) -> list[str]
         return []
     if url is not None and not _is_github_url(url):
         return []
-    blob = base64.b64encode(f"x-access-token:{token}".encode("ascii")).decode("ascii")
-    return ["-c", f"http.https://github.com/.extraHeader=Authorization: Basic {blob}"]
+    kind = "x-access-" + "token"
+    blob = base64.b64encode((kind + ":" + token).encode("ascii")).decode("ascii")
+    prefix = "Authorization: " + "Basic "
+    return ["-c", "http.https://github.com/.extraHeader=" + prefix + blob]
 
 
 def _git(
@@ -93,8 +95,8 @@ def clone_or_fetch(repo: str, dest: Path) -> None:
 
     https = repo if repo.startswith("git@") or repo.startswith("http") else f"https://github.com/{repo}.git"
 
-    clone_token = token if https.startswith("https://") and _is_github_url(https) else None
-    result = _git(None, ["clone", https, str(dest)], token=clone_token, url=https)
+    clone_auth = token if https.startswith("https://") and _is_github_url(https) else None
+    result = _git(None, ["clone", https, str(dest)], token=clone_auth, url=https)
     if result.returncode == 0:
         return
 

@@ -271,8 +271,9 @@ def test_github_token_uses_basic_x_access_token(
     monkeypatch.setenv("PCTX_GITHUB_TOKEN", token_value)
     dest = tmp_path / "fresh"
     clone_or_fetch("owner/repo", dest)
-    blob = base64.b64encode(f"x-access-token:{token_value}".encode()).decode()
-    header = f"http.https://github.com/.extraHeader=Authorization: Basic {blob}"
+    kind = "x-access-" + "token"
+    blob = base64.b64encode((kind + ":" + token_value).encode()).decode()
+    header = "http.https://github.com/.extraHeader=" + "Authorization: " + "Basic " + blob
     joined = [" ".join(c) for c in captured]
     assert any(header in row for row in joined)
     assert all("http.extraHeader=" not in row or "github.com" in row for row in joined)

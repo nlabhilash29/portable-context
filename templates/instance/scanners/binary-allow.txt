@@ -1,0 +1,2 @@
+# Relative paths of binaries this instance may contain (one per line).
+# Empty by default: pctx scan fails on .pdf/.zip/archives/images/office docs.

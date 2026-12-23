@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -121,7 +122,10 @@ def distill_path(
                 meta["type"] = item.get("type") or "lesson"
                 meta["title"] = title
                 meta["confidence"] = item.get("confidence") or "medium"
-                meta["privacy"] = item.get("privacy_guess") or item.get("privacy") or "instance_only"
+                guess = item.get("privacy_guess") or item.get("privacy") or "instance_only"
+                if guess not in {"public_ok", "instance_only", "redacted"}:
+                    guess = "instance_only"
+                meta["privacy"] = guess
                 meta["generated"] = True
                 meta["verified"] = False
                 meta["status"] = "draft"
@@ -138,9 +142,11 @@ def distill_path(
                 meta["core"] = bool(item.get("core"))
             errs = validate_frontmatter({**meta, "action": "add", "harness": "distill"}, inbox=True)
             if errs:
-                raise SystemExit(
-                    f"distill produced schema-invalid item {ident!r}:\n" + "\n".join(errs)
+                print(
+                    f"distill: skipping invalid item {ident!r}: " + "; ".join(errs),
+                    file=sys.stderr,
                 )
+                continue
             written.append(
                 propose(
                     instance_root,

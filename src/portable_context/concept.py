@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -213,11 +214,17 @@ TYPE_DIR = {
 }
 
 
+def _safe_id_segment(ident: str) -> str:
+    slug = ident.replace("/", "-")
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", slug).strip(".-")
+    return slug or "untitled"
+
+
 def destination_for(meta: dict[str, Any], instance_root: Path) -> Path:
     type_name = str(meta.get("type") or "fact")
     folder = TYPE_DIR.get(type_name, "profile")
     ident = str(meta.get("id") or meta.get("title") or "untitled")
-    slug = ident.replace("/", "-")
+    slug = _safe_id_segment(ident)
     if type_name == "project":
-        return instance_root / folder / slug.split(".")[-1] / "context.md"
+        return instance_root / folder / slug / "context.md"
     return instance_root / folder / f"{slug}.md"

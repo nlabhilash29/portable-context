@@ -29,7 +29,7 @@ The **instance** (markdown concepts + compiled `CORE.md`) is a git checkout, res
 
 Always-on slice: instance `CORE.md` (also inlined into `CLAUDE.md` / `AGENTS.md`).
 
-Privacy rules: see [docs/privacy.md](https://github.com/nlabhilash29/portable-context/blob/mvp/framework-v1/docs/privacy.md).
+Privacy rules: see [docs/privacy.md](https://github.com/nlabhilash29/portable-context/blob/main/docs/privacy.md).
 
 ## How to load
 

@@ -56,39 +56,41 @@ def install(
         before = {p.resolve(): file_digest(p) for p in expected}
         backups = backup_existing(expected)
 
+    stdout = ""
     try:
-        code, stdout, stderr = run_rulesync_generate(
-            instance_root,
-            harnesses=harnesses,
-            dry_run=dry_run,
-            home=home,
-            with_hooks=with_hooks,
+        try:
+            code, stdout, stderr = run_rulesync_generate(
+                instance_root,
+                harnesses=harnesses,
+                dry_run=dry_run,
+                home=home,
+                with_hooks=with_hooks,
+            )
+        except FileNotFoundError as exc:
+            if dry_run:
+                return expected
+            raise SystemExit(RULESYNC_MISSING_HINT) from exc
+
+        if code != 0 and not dry_run:
+            raise SystemExit(
+                "rulesync generate failed "
+                f"(exit {code}).\n{stderr or stdout}"
+            )
+
+        planned = parse_rulesync_plan(
+            stdout,
+            base=home,
+            claude_dir=home / ".claude",
         )
-    except FileNotFoundError as exc:
-        if dry_run:
-            return expected
-        raise SystemExit(RULESYNC_MISSING_HINT) from exc
-
-    if code != 0 and not dry_run:
-        raise SystemExit(
-            "rulesync generate failed "
-            f"(exit {code}).\n{stderr or stdout}"
-        )
-
-    if not dry_run and backups:
-        restore_unmanaged(backups, before=before)
-        prune_identical_backups(backups)
-
-    planned = parse_rulesync_plan(
-        stdout,
-        base=home,
-        claude_dir=home / ".claude",
-    )
-    seen = {p.resolve() for p in expected}
-    out = list(expected)
-    for p in planned:
-        resolved = p.resolve()
-        if resolved not in seen:
-            seen.add(resolved)
-            out.append(resolved)
-    return out
+        seen = {p.resolve() for p in expected}
+        out = list(expected)
+        for p in planned:
+            resolved = p.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                out.append(resolved)
+        return out
+    finally:
+        if not dry_run and backups:
+            restore_unmanaged(backups, before=before)
+            prune_identical_backups(backups)

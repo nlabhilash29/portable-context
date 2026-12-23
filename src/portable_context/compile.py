@@ -6,7 +6,8 @@ from datetime import date
 from pathlib import Path
 from portable_context.concept import Concept, Instance, load_instance, parse_date
 from portable_context.schema import validate_frontmatter
-from portable_context.rulesync_wrap import stage_rulesync
+from portable_context.rulesync_wrap import rulesync_rule_markdown, stage_rulesync
+from portable_context.scan import findings_from_text, load_extra_patterns
 
 CORE_MAX_LINES_DEFAULT = 180
 CORE_MAX_BYTES_DEFAULT = 24000
@@ -223,6 +224,23 @@ def compile_instance(root: Path) -> dict[str, Path]:
     if errors:
         raise ValueError("schema validation failed:\n" + "\n".join(errors))
     core = compile_core(instance)
+    max_chars = int((instance.config.get("compile") or {}).get("chatgpt_max_chars") or CHATGPT_MAX_CHARS_DEFAULT)
+    chatgpt = chatgpt_slice(core, max_chars=max_chars)
+    rule_md = rulesync_rule_markdown(core)
+    extra = load_extra_patterns(instance.root)
+    findings = []
+    for label, text in (
+        ("CORE.md", core),
+        ("render/chatgpt-custom-instructions.txt", chatgpt),
+        (".rulesync/rules/00-portable-context.md", rule_md),
+    ):
+        findings.extend(findings_from_text(Path(label), text, extra=extra))
+    if findings:
+        raise ValueError(
+            "privacy scan failed; refuse to compile:\n"
+            + "\n".join(f.format() for f in findings)
+        )
+
     written: dict[str, Path] = {}
     core_path = instance.root / "CORE.md"
     core_path.write_text(core, encoding="utf-8")
@@ -230,9 +248,8 @@ def compile_instance(root: Path) -> dict[str, Path]:
 
     render_dir = instance.root / "render"
     render_dir.mkdir(parents=True, exist_ok=True)
-    max_chars = int((instance.config.get("compile") or {}).get("chatgpt_max_chars") or CHATGPT_MAX_CHARS_DEFAULT)
     chatgpt_path = render_dir / "chatgpt-custom-instructions.txt"
-    chatgpt_path.write_text(chatgpt_slice(core, max_chars=max_chars), encoding="utf-8")
+    chatgpt_path.write_text(chatgpt, encoding="utf-8")
     written["render/chatgpt-custom-instructions.txt"] = chatgpt_path
 
     # Stage rulesync input (MIT CLI is invoked by `pctx install`, not here).

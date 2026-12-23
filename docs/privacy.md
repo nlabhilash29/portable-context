@@ -24,13 +24,18 @@ rephrase beats a missed secret.
    write the concept. Updates overlay only fields present on the proposal;
    `created_at`, `generated`, `verified`, `privacy`, and `core` stay unless the
    proposal set them (`--core` / `--no-core` on the CLI).
-5. **Pre-commit** — instance template `.pre-commit-config.yaml` runs
+5. **Compile gate** — `pctx compile` scans CORE.md, the ChatGPT paste file, and
+   `.rulesync` rule content **before writing**. Any finding is a hard error
+   (file:line, rule, redacted excerpt). It does not silently redact.
+6. **Pre-commit** — instance template `.pre-commit-config.yaml` runs
    `pctx scan --path .` **after** you run `pre-commit install`.
    `git commit --no-verify` bypasses it.
-6. **CI** — instance template `.github/workflows/privacy.yml` and this repo's
+7. **CI** — instance template `.github/workflows/privacy.yml` and this repo's
    `.github/workflows/privacy.yml` fail the job on findings. Push/PR CI is the
-   always-on gate.
-7. **Public-repo denylist** — `pctx scan --public` adds name/employer denylist
+   always-on gate. Instance `pctx scan --path .` also refuses undeclared
+   binaries (`.pdf` / archives / images / office docs) unless listed in
+   `scanners/binary-allow.txt` (empty by default).
+8. **Public-repo denylist** — `pctx scan --public` adds name/employer denylist
    terms and forbids `privacy: instance_only` under `examples/`. Emails and
    phones are already in the always-on rule set.
 
@@ -58,8 +63,10 @@ Always (tree scan, `redact()`, `scan_proposal_text()`):
 - `sk-` / `sk-proj-` / `sk-svcacct-` long tokens
 - `sk-ant-`
 - GitHub `ghp_` / `gho_` / `ghu_` / `ghr_` / `ghs_` (36) and `github_pat_`
-- `AKIA…` access keys; `aws_secret_access_key` / `secret_access_key` followed
-  by `=` and a 40-char value
+- `AKIA…` / `ASIA…` access keys; `aws_secret_access_key` / `secret_access_key`
+  followed by `=` and a 40-char value
+- Stripe `sk_live_` / `rk_live_`, GitLab `glpat-`, npm `npm_`, Google OAuth
+  `ya29.`
 - Slack `xox[baprs]-`
 - Google `AIza` + 35 `0-9A-Za-z_-`
 - Groq `gsk_`, Hugging Face `hf_`, xAI `xai-` (long tokens)
@@ -67,8 +74,10 @@ Always (tree scan, `redact()`, `scan_proposal_text()`):
 - PEM/PGP private keys from `BEGIN` through `END` (or EOF), including
   JSON-escaped `\n` bodies: RSA / EC / OPENSSH / DSA / ENCRYPTED PRIVATE KEY
   and PGP PRIVATE KEY BLOCK
-- Assignments to `password` / `passwd` / `pwd` / `secret` / `secret key` /
-  `api key` / `access key` / `auth token` (spaces or `_`/`-`; any number of
+- Assignments to `password` / `passwd` / `pwd` / `*_PASS` / `*_PWD` /
+  `secret` / `secret key` / `api key` / `access key` / `auth token` /
+  `*_token` / `access token` / `refresh token` / `api token` (spaces, `_`/`-`,
+  or camelCase; any number of
   name segments: `DB_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `DJANGO_SECRET_KEY`,
   `SECRET_KEY`, `PGPASSWORD`, `client_secret`). JSON objects that quote the
   key and the value (including backslash-escaped quotes) and quoted multi-word
@@ -82,21 +91,27 @@ Always (tree scan, `redact()`, `scan_proposal_text()`):
   One oversized line windows single-line rules only; multi-line rules still
   run on the full text.
 - High-entropy values assigned to secret-like keys
-- OTP / one-time / verification-code phrases, with up to three short fillers
-  (`is` / `was` / `for` / `login` / `code` / `sent` / `received` / …) before
-  4–8 digits, and digits-first forms (4–8 digits within about four words
-  before the OTP / verification / one-time phrase). Emphasis (`*` `_`) and
-  backticks around the key or the digits still match.
-- Luhn-valid card numbers; PAN; Aadhaar / Aadhar (`number` / `No.` / `is` /
-  `card`, and grouped 4-4-4)
-- Phones including `+91`, an optional leading trunk `0`, and parenthesized /
-  5-5 groups. Digit lookarounds only; matches inside a UUID or a contiguous
-  hex run of ≥16 characters that contains a–f are skipped
+- OTP / one-time / verification-code phrases, with up to five words between
+  the keyword and 4–8 digits (`The OTP for your transaction is …`),
+  digits-first forms, JSON otp keys with a 4–8 digit string, and underscore
+  keys (`otp_code` / `login_otp`). Emphasis (`*` `_`) and backticks around the
+  key or the digits still match.
+- Luhn-valid card numbers (13–19 digit prefixes from every digit-group
+  start, so a date or expiry before a PAN still redacts); case-insensitive PAN; Aadhaar / Aadhar
+  (`number` / `No.` / `is` / `card`, and grouped 4-4-4)
+- Phones including `+91`, optional trunk `0`, 3-3-4 groups, parenthesized
+  NANP / `+1 (…)` / `+44 (0)…` grouped forms, international `+<cc>` E.164,
+  and parenthesized / 5-5 groups. Digit lookarounds only;
+  matches inside a UUID or a contiguous hex run of ≥16 characters that
+  contains a–f are skipped
+- Bank account labels (`Bank account:`, `Acct:`, `account number is`,
+  `account_number`, quoted `accountNumber`) with 8+ digits
+- Authorization Bearer / Basic tokens (header form and quoted JSON/Python
+  keys with `:` or `=`); password-is prose; CLI password option flags
 - Emails except `example.com` / `example.org` / `example.net`, `@2x.png`-style
-  asset suffixes, local-part `git` remotes, and `user@host:` immediately
-  followed by a non-space path that contains `/` or starts with `~`.
-  An address followed by a colon and a sentence, or a colon at end of line,
-  is a finding.
+  asset suffixes, local-part `git` remotes, and `user@host:` with **no
+  whitespace** after the colon and a path-shaped first token (`/` or `~` or
+  containing `/`). An address followed by a colon and a sentence is a finding.
 - `privacy.deny_patterns_extra` from the instance `context.yaml`. Invalid
   regex or an unreadable `context.yaml` is a **hard error** (fail closed).
   Single-quote YAML strings that contain backslashes, for example
@@ -104,12 +119,16 @@ Always (tree scan, `redact()`, `scan_proposal_text()`):
 
 Password-assignment **skips** (only): YAML/JSON literals (`true` / `false` /
 `null` / `[]` / `~` / …), placeholders (`<…>`, `${…}`, `***`), exact var refs
-(`$NAME`, `${NAME}`, `$(cmd)`), case-sensitive shell `PWD=`, env lookups
+(`$NAME`, `${NAME}`, `$(cmd)`), case-sensitive shell PWD-equals only when the
+value is path-like or a variable (`/` `~` `$` `.`); a colon-separated PWD
+or PWD-equals with a non-path token is a finding. Env lookups
 (`os.environ[…]`, `os.getenv(…)`, `process.env.X`, `req.body.password`,
 `config.password`, and other **unquoted** identifier chains from `os` /
 `process` / `env` / `config` / `settings` / `self` / `req` / `request` /
-`cfg` / `ctx`, or a dotted chain followed by `(…)` / `[…]`). Quoted dotted
-dotted strings and unknown identifier roots are findings. Type annotations (`str`, `string`,
+`cfg` / `ctx`, or a dotted chain followed by `(…)` / `[…]`). A second
+quoted literal argument (for example `os.getenv` / `config.get` with a
+fallback string) is a finding. Quoted dotted strings and unknown identifier
+roots are findings. Type annotations (`str`, `string`,
 `SecretStr`, `bytes`, `Optional[str]`) and the whole-value schema words
 `required`, `optional`, `enabled`, `disabled`, `string`, `path`, `env`,
 `file`, `redacted` are skipped.
@@ -138,11 +157,18 @@ committed.
 
 - Unknown token formats are not detected.
 - Regex cannot recognise free-text personal names, street addresses, or
-  confidential workplace prose. There is no labeled bank-account / `a/c`
-  rule in this scanner.
+  confidential workplace prose. Bank accounts are detected only when labeled
+  (`Bank account:`, `Acct:`, `account number is`) with 8+ digits.
 - 10-digit phone/Aadhaar-shaped runs inside order ids, epoch milliseconds,
   UUIDs, and hex hashes ≥16 with a–f are skipped (some real numbers in those
   shapes will be missed).
+- Full-tree `pctx scan` (and instance CI) fails on `.pdf` / `.zip` / archives /
+  images (including `.heic` / `.heif` / `.tif` / `.webp` / `.bmp`) / office
+  and iWork docs / `.sqlite` / `.db`, and on any file with a NUL byte in the
+  first 8KB, unless the relative path is listed in
+  `scanners/binary-allow.txt` (empty by default). Text inside those files is
+  not extracted. UTF-16/32 BOM files stay text; UTF-16 without a BOM is
+  treated as binary because of NULs.
 - Pre-commit only runs after `pre-commit install` and can be bypassed with
   `--no-verify`. CI on push/PR is the always-on gate.
 

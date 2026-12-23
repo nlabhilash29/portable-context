@@ -18,7 +18,3 @@ def pip_git_spec(*, extra: str | None = None, ref: str | None = None) -> str:
     """PEP 508 direct git URL. ``extra`` is e.g. ``mcp``."""
     pkg = f"portable-context[{extra}]" if extra else "portable-context"
     return f"{pkg} @ {GIT_BASE}@{ref or framework_git_ref()}"
-
-
-def pip_git_install_command(*, extra: str | None = None, ref: str | None = None) -> str:
-    return f'pip install "{pip_git_spec(extra=extra, ref=ref)}"'

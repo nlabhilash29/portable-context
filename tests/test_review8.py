@@ -250,7 +250,8 @@ def test_supersede_archives_before_write_same_dest(jordan: Path) -> None:
         action="supersede",
     )
     dest = apply_proposal(jordan, proposal)
-    assert dest == atlas
+    assert dest == jordan / "projects" / "work.atlas" / "context.md"
+    assert dest != atlas
     meta, body = split_frontmatter(dest.read_text(encoding="utf-8"))
     assert meta["id"] == "work.atlas"
     assert "Replacement atlas body" in body
@@ -262,6 +263,15 @@ def test_supersede_archives_before_write_same_dest(jordan: Path) -> None:
 
 
 def test_supersede_refuses_occupied_dest_and_same_id(jordan: Path) -> None:
+    occupied = jordan / "projects" / "work.atlas" / "context.md"
+    occupied.parent.mkdir(parents=True, exist_ok=True)
+    occupied.write_text(
+        "---\n"
+        "type: project\nid: project.other\ntitle: Other\n"
+        "status: active\ncreated_at: 2025-01-01\nprivacy: public_ok\n"
+        "---\nOccupied.\n",
+        encoding="utf-8",
+    )
     proposal = propose(
         jordan,
         meta={

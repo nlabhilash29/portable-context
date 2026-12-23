@@ -17,7 +17,7 @@ providers:
   anthropic:
     model: claude-sonnet-4-6
   openai:
-    model: gpt-4o-mini
+    model: gpt-6-luna
 harnesses:
   claude-code: { enabled: true, scope: user }
   cursor: { enabled: true, scope: user }

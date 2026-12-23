@@ -26,4 +26,5 @@ CORE.md
 render/
 *.pctx-backup-*
 scanners/public-denylist.local.txt
+scanners/binary-allow.local.txt
 ```

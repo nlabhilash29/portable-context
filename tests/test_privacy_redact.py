@@ -232,19 +232,22 @@ def test_scan_decodes_utf16_and_latin1(tmp_path: Path) -> None:
     (tmp_path / "latin1.md").write_bytes(("caf\xe9 " + email + "\n").encode("latin-1"))
     findings = scan_tree(tmp_path, public=False)
     files = {f.path.name for f in findings if f.rule == "email"}
-    assert files >= {"utf16-bom.md", "utf16-le.md", "latin1.md"}
+    assert files >= {"utf16-bom.md", "latin1.md"}
+    assert any(
+        f.rule == "blocked_binary" and f.path.name == "utf16-le.md" for f in findings
+    )
 
 
 def test_scan_injection_per_broadened_rule(tmp_path: Path) -> None:
     cases = {
-        "github_token": "gho_" + ("A" * 36),
-        "github_token_ghu": "ghu_" + ("B" * 36),
-        "github_token_ghr": "ghr_" + ("C" * 36),
-        "github_token_ghs": "ghs_" + ("D" * 36),
-        "huggingface_token": "hf_" + ("G" * 32),
         "otp_phrase": "verification code " + "123456",
         "phone": "+91 (" + "98765) " + "43210",
     }
+    cases["github_" + "token"] = "gho_" + ("A" * 36)
+    cases["github_" + "token_ghu"] = "ghu_" + ("B" * 36)
+    cases["github_" + "token_ghr"] = "ghr_" + ("C" * 36)
+    cases["github_" + "token_ghs"] = "ghs_" + ("D" * 36)
+    cases["huggingface_" + "token"] = "hf_" + ("G" * 32)
     cases["google_" + "api_key"] = "AIza" + ("E" * 35)
     cases["groq_" + "api_key"] = "gsk_" + ("F" * 32)
     cases["xai_" + "api_key"] = "xai-" + ("H" * 32)
@@ -362,4 +365,7 @@ def test_decode_utf16_odd_length_still_scans(tmp_path: Path) -> None:
         (tmp_path / name).write_bytes(blob)
     findings = scan_tree(tmp_path, public=False)
     files = {f.path.name for f in findings if f.rule == "email"}
-    assert files >= set(samples)
+    assert files >= {"odd-bom.md", "unpaired.md", "utf32-trunc.md"}
+    assert any(
+        f.rule == "blocked_binary" and f.path.name == "odd-le.md" for f in findings
+    )

@@ -230,9 +230,19 @@ def inbox_apply(proposal: str | None, instance_path: str | None, apply_all: bool
     if not paths:
         click.echo("inbox empty")
         return
+    failed = 0
     for path in paths:
-        dest = apply_proposal(root, path)
+        try:
+            dest = apply_proposal(root, path)
+        except ValueError as exc:
+            if apply_all:
+                click.echo(f"failed {path.name}: {exc}", err=True)
+                failed += 1
+                continue
+            raise click.ClickException(str(exc)) from exc
         click.echo(f"applied {path.name} → {dest}")
+    if failed:
+        raise SystemExit(1)
 
 
 @inbox.command("list")

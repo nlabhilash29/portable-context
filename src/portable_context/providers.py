@@ -24,11 +24,12 @@ DEFAULT_BASE_URLS = {
     "openai_compatible": None,
 }
 
+# Cheap, generally-available defaults. Keep templates/instance/context.yaml in sync.
 DEFAULT_MODELS = {
-    "openai": "gpt-4o-mini",
+    "openai": "gpt-6-luna",
     "anthropic": "claude-sonnet-4-6",
-    "gemini": "gemini-2.0-flash",
-    "groq": "llama-3.3-70b-versatile",
+    "gemini": "gemini-3.5-flash-lite",
+    "groq": "openai/gpt-oss-20b",
     "openai_compatible": "llama3.1",
 }
 
@@ -85,12 +86,15 @@ def resolve_provider(
         if api_key:
             env_var = "GOOGLE_API_KEY" if not os.environ.get("GEMINI_API_KEY") else env_var
 
-    resolved_base = (
-        base_url
-        or os.environ.get("OPENAI_BASE_URL")
-        or block.get("base_url")
-        or DEFAULT_BASE_URLS.get(name)
-    )
+    env_base = os.environ.get("OPENAI_BASE_URL")
+    yaml_base = block.get("base_url")
+    if name == "openai":
+        resolved_base = base_url or env_base or yaml_base or DEFAULT_BASE_URLS.get(name)
+    elif name == "openai_compatible":
+        # OPENAI_BASE_URL only when no --base-url / context.yaml base_url is set.
+        resolved_base = base_url or yaml_base or env_base or DEFAULT_BASE_URLS.get(name)
+    else:
+        resolved_base = base_url or yaml_base or DEFAULT_BASE_URLS.get(name)
     resolved_model = model or os.environ.get("PCTX_MODEL") or block.get("model") or DEFAULT_MODELS[name]
 
     if name == "openai_compatible":

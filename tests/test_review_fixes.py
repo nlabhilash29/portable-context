@@ -546,6 +546,17 @@ def test_simplifications_removed_dead_surface() -> None:
 
     assert not hasattr(schema_mod, "print_schema")
     assert not hasattr(schema_mod, "schema_path")
+    assert not hasattr(schema_mod, "schema_version")
+    import portable_context.install_spec as install_spec_mod
+    import portable_context.scan as scan_mod
+    import portable_context.rulesync_wrap as rulesync_mod
+
+    assert not hasattr(install_spec_mod, "pip_git_install_command")
+    assert not hasattr(scan_mod, "scan_text_secrets")
+    assert not hasattr(scan_mod, "read_text_any")
+    assert not hasattr(scan_mod, "PAN_ALLOW")
+    assert not hasattr(rulesync_mod, "PCTX_START")
+    assert not hasattr(rulesync_mod, "PCTX_END")
     assert "scan_on_commit" not in Path("templates/instance/context.yaml").read_text(encoding="utf-8")
     assert "scan_on_commit" not in Path("examples/jordan-vale/context.yaml").read_text(encoding="utf-8")
     assert "pctx scan --public" not in Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
