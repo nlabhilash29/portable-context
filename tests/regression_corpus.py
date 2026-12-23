@@ -398,6 +398,19 @@ def _positive() -> list[str]:
         "pass" + 'word: "required"' + _LEAK,
         "pass" + 'word: "?"' + _LEAK,
         "pass" + "word: null" + "\u00a0" + _LEAK,
+        # review 20
+        "pass" + "word: null, }" + _LEAK + " " + _LEAK2,
+        "pass" + 'word: "TBD" }' + _LEAK + " " + _LEAK2,
+        "pass" + 'word: "TBD"}' + _LEAK + " " + _LEAK2,
+        "pass" + "word: null, ]" + _LEAK + " " + _LEAK2,
+        "pass" + "word: null }" + _LEAK + ", " + _LEAK2,
+        "pass" + "word: null ." + _LEAK + " " + _LEAK2,
+        "pass" + 'word: "TBD".' + _LEAK + " " + _LEAK2,
+        "api_" + 'key="none", }' + _LEAK + " " + _LEAK2,
+        "pass" + "word: TBD # " + _LEAK,
+        "pass" + "word: ${PW} " + _LEAK + " " + _LEAK2,
+        "pass" + "word: changeme " + _LEAK,
+        "pass" + "word: example " + _LEAK + " " + _LEAK2,
     ]
 
 
@@ -522,6 +535,12 @@ def _benign() -> list[str]:
         "pass" + "word: null" + "\u202f",
         "pass" + "word: null" + "\u2009",
         "pass" + "word: null" + "\u2003",
+        # review 20
+        "pass" + "word: null }" + "\u00a0" + "timeout=30",
+        "pass" + 'word: "null" }' + "\u00a0" + "timeout=30",
+        "pass" + "word: null } timeout=30",
+        "pass" + "word: null }30",
+        "pass" + "word: null # see docs",
     ]
 
 

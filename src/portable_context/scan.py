@@ -798,7 +798,8 @@ _SOFT_PASSWORD_SKIP = frozenset({"placeholder", "literal", "schema", "block"})
 _LEAD_CLOSERS = ")]}'\""
 _COMMA_CLOSE_CHARS = ")}]"
 _EOL_TRAIL_CHARS = "'\"|,;)]}"
-_TOKEN_DELIMS = ",;()'\"|#"
+_TOKEN_DELIMS = ",;()'\"|#}"
+_LEAD_TOKEN_PUNCT = ")}]."
 
 
 def _skip_ws(text: str, idx: int, end: int) -> int:
@@ -813,8 +814,12 @@ def _is_token_delim(ch: str) -> bool:
 
 
 def _is_token_stop(ch: str) -> bool:
-    """Quotes are token boundaries so ``\"TBD\"Zq7mKp2x`` splits."""
-    return ch.isspace() or ch in ",;()'\"#|"
+    """Quotes and ``}`` are token boundaries so ``}Zq7mKp2x`` splits.
+
+    ``]`` is not a boundary: it would split ``[REDACTED:…]``. Leading ``]``
+    is stripped in ``_split_lead_punct`` instead.
+    """
+    return ch.isspace() or ch in ",;()'\"#|}"
 
 
 def _glued_punct_index(text: str, value_end: int) -> int | None:
@@ -880,10 +885,20 @@ def _token_might_be_credential_like(token: str) -> bool:
 
 
 def _remainder_may_contain_cred(text: str) -> bool:
-    for tok in re.findall(r"[^\s,;()'\"|#]+", text):
-        if _token_might_be_credential_like(tok):
+    for tok in re.findall(r"[^\s,;()'\"|#}]+", text):
+        _, body = _split_lead_punct(tok)
+        if _token_might_be_credential_like(body or tok):
             return True
     return False
+
+
+def _split_lead_punct(raw: str) -> tuple[int, str]:
+    """Strip leading ``)}].`` so the credential-like check sees the secret."""
+    i = 0
+    n = len(raw)
+    while i < n and raw[i] in _LEAD_TOKEN_PUNCT:
+        i += 1
+    return i, raw[i:]
 
 
 def _next_line_token(text: str, pos: int, end: int) -> tuple[int, str] | None:
@@ -904,13 +919,17 @@ def _next_line_token(text: str, pos: int, end: int) -> tuple[int, str] | None:
 
 def _consume_comma_assign_tails(
     text: str, pos: int, line_end: int, window_end: int
-) -> int | None:
-    """Skip commas, ``)} ]``, and non-credential ``key=`` tails. None if closed."""
+) -> tuple[int, bool] | None:
+    """Skip commas, ``)} ]``, and non-credential ``key=`` tails.
+
+    Returns ``(index, skipped_assign_tail)``, or None if the rest is closed.
+    """
     i = _skip_ws(text, pos, line_end)
     while i < line_end and (text[i].isspace() or text[i] in _COMMA_CLOSE_CHARS):
         i += 1
     if i >= line_end or text[i] == "#":
         return None
+    skipped_tail = False
     while i < line_end:
         if text[i] == "#":
             return None
@@ -934,11 +953,12 @@ def _consume_comma_assign_tails(
         key_part = tail.group(0).rstrip(" \t:=").strip().strip("'\"")
         if _token_might_be_credential_like(key_part):
             break
+        skipped_tail = True
         i += tail.end()
         i = _skip_ws(text, i, line_end)
         if i >= line_end or text[i] == "#":
             return None
-    return i
+    return i, skipped_tail
 
 
 def _word_is_credential_like(token: str) -> bool:
@@ -982,6 +1002,7 @@ def _word_is_leftover_skip(token: str) -> bool:
 
 
 _REST_SCAN_KINDS = frozenset({"placeholder", "literal", "schema", "var"})
+_DUMMY_PASSWORD_VALUES = frozenset({"changeme", "example"})
 
 
 def _is_bare_placeholder_ish(token: str) -> bool:
@@ -1026,15 +1047,17 @@ def _flag_leftover_tokens(
         if nxt is None:
             break
         start, raw = nxt
-        trimmed = _trim_trailing_delims(raw)
+        lead, body = _split_lead_punct(raw)
+        trimmed = _trim_trailing_delims(body)
         tok_count += 1
-        if not _word_is_leftover_skip(trimmed):
+        secret_at = start + lead
+        if trimmed and not _word_is_leftover_skip(trimmed):
             if _word_is_credential_like(trimmed) or (
                 single_eol
                 and tok_count == 1
-                and _rest_is_line_end(text, start + len(trimmed), line_end)
+                and _rest_is_line_end(text, secret_at + len(trimmed), line_end)
             ):
-                flagged.append((start, start + len(trimmed)))
+                flagged.append((secret_at, secret_at + len(trimmed)))
         pos = start + len(raw)
     if not flagged:
         return None
@@ -1075,9 +1098,13 @@ def _cred_spans_on_line(text: str, line_start: int, line_end: int) -> list[tuple
         if nxt is None:
             break
         start, raw = nxt
-        trimmed = _trim_trailing_delims(raw)
-        if not _word_is_leftover_skip(trimmed) and _word_is_credential_like(trimmed):
-            spans.append((start, start + len(trimmed)))
+        lead, body = _split_lead_punct(raw)
+        trimmed = _trim_trailing_delims(body)
+        if trimmed and not _word_is_leftover_skip(trimmed) and _word_is_credential_like(
+            trimmed
+        ):
+            secret_at = start + lead
+            spans.append((secret_at, secret_at + len(trimmed)))
         pos = start + len(raw)
     return spans
 
@@ -1111,19 +1138,29 @@ def _leftover_hit(
     single_eol: bool,
     cred_spans: list[tuple[int, int]] | None,
 ) -> tuple[int, int] | None:
+    started_at_closer = pos < line_end and text[pos] in _COMMA_CLOSE_CHARS
     consumed = _consume_comma_assign_tails(text, pos, line_end, window_end)
     if consumed is None:
         return None
-    pos = consumed
+    pos, skipped_tail = consumed
     window_end = min(line_end, max(window_end, pos + _LEFTOVER_WINDOW))
+    effective_eol = single_eol and not skipped_tail
     if cred_spans is not None:
         hit = _cred_range_after(cred_spans, pos, window_end)
         if hit is not None:
             return hit
-        if not single_eol:
+        if not effective_eol:
             return None
+        if started_at_closer:
+            nxt = _next_line_token(text, pos, window_end)
+            if nxt is not None:
+                _, raw = nxt
+                _, body = _split_lead_punct(raw)
+                trimmed = _trim_trailing_delims(body)
+                if trimmed.isdigit() and not _word_is_credential_like(trimmed):
+                    return None
     return _flag_leftover_tokens(
-        text, pos, line_end, window_end, single_eol=single_eol
+        text, pos, line_end, window_end, single_eol=effective_eol
     )
 
 
@@ -1166,6 +1203,18 @@ def _leftover_span(
                 single_eol=True,
                 cred_spans=cred_spans,
             )
+    if i < line_end and text[i] == "#":
+        if quoted or skip_kind in _REST_SCAN_KINDS or skip_kind in _SOFT_PASSWORD_SKIP:
+            window_end = min(line_end, i + 1 + _LEFTOVER_WINDOW)
+            return _leftover_hit(
+                text,
+                i + 1,
+                line_end,
+                window_end,
+                single_eol=True,
+                cred_spans=cred_spans,
+            )
+        return None
     if i >= line_end or text[i] == "#" or text[i] not in _LEFTOVER_PUNCT:
         glued = _glued_punct_index(text, value_end)
         if glued is None:
@@ -1652,18 +1701,24 @@ def _collect_spans(
                 rest_at = _unpunctuated_rest_start(piece, end)
                 if rest_at is None and ish:
                     rest_at = end
-                if rest_at is not None and (kind in _REST_SCAN_KINDS or ish):
+                dummy = token.strip().strip("'\"").rstrip(".").lower()
+                if rest_at is not None and (
+                    kind in _REST_SCAN_KINDS
+                    or ish
+                    or dummy in _DUMMY_PASSWORD_VALUES
+                ):
                     nl = piece.find("\n", rest_at)
                     line_end = len(piece) if nl == -1 else nl
                     if line_end > rest_at and piece[line_end - 1] == "\r":
                         line_end -= 1
                     window_end = min(line_end, rest_at + _LEFTOVER_WINDOW)
-                    scan_at = _consume_comma_assign_tails(
+                    consumed = _consume_comma_assign_tails(
                         piece, rest_at, line_end, window_end
                     )
-                    if scan_at is None:
+                    if consumed is None:
                         rest = None
                     else:
+                        scan_at, _skipped = consumed
                         window_end = min(line_end, scan_at + _LEFTOVER_WINDOW)
                         rest = _cred_range_after(creds, scan_at, window_end)
             if kind is not None:
