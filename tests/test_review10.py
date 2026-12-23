@@ -454,8 +454,18 @@ def test_new_regexes_finish_quickly() -> None:
 
 def test_regression_corpus_positives_and_benign() -> None:
     dummy = Path("<mem>")
+    from portable_context.scan import sensitive_spans
+
     for text in REGRESSION_CORPUS["positive"]:
-        assert findings_from_text(dummy, text), text
+        spans = sensitive_spans(text)
+        findings = findings_from_text(dummy, text)
+        assert findings, text
+        assert len(findings) == len(spans)
+        for (start, end, _rule), finding in zip(spans, findings, strict=True):
+            hit = text[start:end]
+            assert hit not in finding.excerpt, (text, hit, finding.excerpt)
+            assert hit not in finding.format(), (text, hit, finding.format())
+            assert hit not in finding.message, (text, hit, finding.message)
     for text in REGRESSION_CORPUS["benign"]:
         assert findings_from_text(dummy, text) == [], (
             text,

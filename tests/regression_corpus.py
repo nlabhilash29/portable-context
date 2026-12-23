@@ -25,6 +25,7 @@ _SPACED_AADHAAR = "2345 " + "6789 " + "0123"
 _PHONE = "98765" + "43210"
 _TOKEN24 = "AbCdEfGhIjKlMnOpQrStUvWxYz012345"
 _PWDVAL = "s3cret" + "pass99"
+_LEAK = "Zq7" + "mKp2x"
 
 
 def _pem() -> str:
@@ -240,6 +241,35 @@ def _positive() -> list[str]:
         json.dumps({("ot" + "p"): _CODE}),
         json.dumps({("client_" + "secret"): "abcd" + "1234" + "efgh"}),
         json.dumps({("pass" + "word"): int(_CODE)}),
+        # review 12
+        "pass" + "word: abc:" + "def",
+        '"pass' + 'word": "abc:' + 'def"',
+        "pass" + "word: 'abc:" + "def'",
+        "PASS" + "WORD" + "=user:" + "pass",
+        "Pass" + "word: Tr0ub4dor:" + "3",
+        "wifi pass" + "word: Home:" + "2024x",
+        "client_sec" + "ret: abc:" + "123",
+        "api_" + "key: abc:" + "def",
+        json.dumps({("pass" + "word"): "abc:" + "def"}),
+        "verification" + "_code: " + _CODE,
+        '"verification' + '_code": "' + _CODE + '"',
+        json.dumps({("verification" + "Code"): _CODE}),
+        "pass" + "word:\\" + "\n  " + _VAL + "x",
+        "pass" + "word = \\" + "\n  '" + _VAL + "x'",
+        "export " + "PASS" + "WORD" + "=\\" + "\n" + _VAL + "x",
+        "pass" + "word:" + "\n  -\n    " + _LEAK,
+        "pass" + "word:" + "\n\t-\n\t\t" + _LEAK,
+        "db_" + "pass" + "word:" + "\n  -\n    " + _LEAK,
+        "api_" + "key:" + "\n  -\n    " + _LEAK,
+        "credentials:\n  pass" + "word:" + "\n    -\n      " + _LEAK,
+        "client_sec" + "ret:" + "\n```\n" + _LEAK + "\n```",
+        "pass" + "word: [REDACTED:password_assignment]. " + _LEAK,
+        "pass" + "word: [REDACTED:password_assignment]| " + _LEAK,
+        "pass" + "word: [REDACTED:password_assignment]; " + _LEAK,
+        "pass" + "word: [REDACTED:password_assignment], " + _LEAK,
+        "| pass" + "word | [REDACTED:password_assignment] | " + _LEAK + " |",
+        "pass" + "word: null. " + _LEAK,
+        "pass" + "word: false. " + _LEAK,
     ]
 
 
@@ -301,6 +331,9 @@ def _benign() -> list[str]:
         "| pass" + "word | [REDACTED:password_assignment] |",
         "pass" + "word: [REDACTED:password_assignment].",
         "[REDACTED:denylist:3]",
+        "pass" + "word:\n  - required",
+        "pass" + "word:\n  - optional",
+        "pass" + "word:\n- required",
     ]
 
 

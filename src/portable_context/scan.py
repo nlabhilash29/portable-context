@@ -79,7 +79,8 @@ _BANK_KEY = (
 _OTP_KEY = (
     r"(?:(?:your|my)\s+){0,1}(?:one[ -]?time (?:password|passcode|code)|"
     r"onetime (?:password|passcode|code)|otp(?:[ _-]?code)?|login_otp|"
-    r"verification code|verify(?:ification)? code)"
+    r"verification[ _-]?code|verificationCode|"
+    r"verify(?:ification)?[ _-]?code)"
 )
 _AADHAAR_KEY = r"aadha?ar(?:[ _-]?number)?|aadhaarNumber|uidai"
 _PAN_KEY = r"pan(?:[ _-]?(?:number|no|card))?"
@@ -294,11 +295,16 @@ PASSWORD_KEY_LINE_RE = re.compile(
             r"[ \t]{0,10}(?::=|:)[ \t]{0,10}(?P<block>[|>][-+]?)?",
             r"|[ \t]{0,10}(?P<eq>==|=)[ \t]{0,10}",
             r")",
-            r"[ \t]{0,10}$",
+            r"[ \t]{0,10}(?:\\[ \t]*)?$",
         ]
     )
 )
 _SEQ_ITEM_RE = re.compile(r"^([ \t]*)-[ \t]+(\S.*)$")
+_DASH_ONLY_RE = re.compile(r"^([ \t]*)-[ \t]*$")
+_FENCE_OPEN_RE = re.compile(r"^([ \t]*)([`~]{3,})")
+_ASSIGN_TAIL_RE = re.compile(
+    r"^(?:[\"']?[A-Za-z_][A-Za-z0-9_]*[\"']?)\s*[:=]"
+)
 _MAPPING_CHILD_RE = re.compile(r"[A-Za-z_][\w-]*[ \t]*:")
 _BLOCK_INDICATOR_RE = re.compile(r"^[|>][-+]?$")
 URL_USERINFO_RE = re.compile(
@@ -459,6 +465,7 @@ class Finding:
     rule: str
     message: str
     line: int | None = None
+    excerpt: str = ""
 
     def format(self) -> str:
         loc = f"{self.path}:{self.line}" if self.line else str(self.path)
@@ -748,29 +755,133 @@ def _is_pure_env_lookup(inner: str) -> bool:
     return True
 
 
+def _password_skip_kind(
+    value: str, *, fullkey: str, quoted: bool = False, sep: str = ":"
+) -> str | None:
+    inner = _strip_markup(value.strip().strip("'\""))
+    core = inner.rstrip(" \t|;.")
+    if _is_placeholder_secret(value):
+        return "placeholder"
+    if (
+        inner.lower() in YAML_JSON_LITERALS
+        or core.lower() in YAML_JSON_LITERALS
+        or inner in {"[]", "{}", "~"}
+    ):
+        return "literal"
+    if VAR_REF_RE.fullmatch(inner):
+        return "var"
+    if fullkey == ("PWD"):
+        if sep == "=" and bool(_PWD_PATH_VAR.match(inner)):
+            return "pwd_path"
+    if not quoted and _is_pure_env_lookup(inner):
+        return "env"
+    if TYPE_ANNOTATION_RE.fullmatch(inner) or TYPE_ANNOTATION_RE.fullmatch(core):
+        return "type"
+    if inner.lower() in SCHEMA_WORDS or core.lower() in SCHEMA_WORDS:
+        return "schema"
+    if _BLOCK_INDICATOR_RE.fullmatch(inner):
+        return "block"
+    return None
+
+
 def _is_skipped_password_value(
     value: str, *, fullkey: str, quoted: bool = False, sep: str = ":"
 ) -> bool:
-    inner = _strip_markup(value.strip().strip("'\""))
-    if _is_placeholder_secret(value):
-        return True
-    if inner.lower() in YAML_JSON_LITERALS or inner in {"[]", "{}", "~"}:
-        return True
-    if VAR_REF_RE.fullmatch(inner):
-        return True
-    if fullkey == ("PWD"):
-        return sep == "=" and bool(_PWD_PATH_VAR.match(inner))
-    if not quoted and _is_pure_env_lookup(inner):
-        return True
-    if TYPE_ANNOTATION_RE.fullmatch(inner):
-        return True
-    if inner.lower() in SCHEMA_WORDS:
-        return True
-    if _BLOCK_INDICATOR_RE.fullmatch(inner):
-        return True
-    if _MAPPING_CHILD_RE.match(inner):
-        return True
-    return False
+    return _password_skip_kind(value, fullkey=fullkey, quoted=quoted, sep=sep) is not None
+
+
+_LEFTOVER_WINDOW = 256
+
+
+def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
+    """Next token after a password value, if the line is not closed.
+
+    ``.`` ``|`` ``;`` close only when the remainder is whitespace or a final
+    table pipe. A comma closes only when what follows is another assignment.
+    Scans a bounded window so a long line of repeated keys stays linear.
+    """
+    n = len(text)
+    nl = text.find("\n", value_end)
+    line_end = n if nl == -1 else nl
+    if line_end > value_end and text[line_end - 1] == "\r":
+        line_end -= 1
+    i = value_end
+    while i < line_end and text[i] in " \t":
+        i += 1
+    while i < line_end and text[i] in ")]}'\"":
+        i += 1
+        while i < line_end and text[i] in " \t":
+            i += 1
+    if i >= line_end:
+        return None
+    window_end = min(line_end, i + _LEFTOVER_WINDOW)
+
+    def _span_from(idx: int) -> tuple[int, int] | None:
+        tok = re.match(r"[^\s,;()]+", text[idx:window_end])
+        if tok is None:
+            return None
+        raw = tok.group(0)
+        trimmed = _trim_trailing_delims(raw)
+        if not re.search(r"[0-9A-Za-z]", trimmed):
+            return None
+        return idx, idx + len(trimmed)
+
+    ch = text[i]
+    if ch in ".|;":
+        i += 1
+        while i < window_end and text[i] in " \t":
+            i += 1
+        if i >= window_end:
+            return None
+        if text[i] == "|":
+            i += 1
+            while i < window_end and text[i] in " \t":
+                i += 1
+            if i >= window_end:
+                return None
+            return _span_from(i)
+        return _span_from(i)
+    if ch == ",":
+        i += 1
+        while i < window_end and text[i] in " \t":
+            i += 1
+        if i >= window_end:
+            return None
+        if _ASSIGN_TAIL_RE.match(text[i:window_end]):
+            return None
+        return _span_from(i)
+    if ch == "|":
+        i += 1
+        while i < window_end and text[i] in " \t":
+            i += 1
+        if i >= window_end:
+            return None
+        return _span_from(i)
+    return _span_from(i)
+
+
+_SOFT_PASSWORD_SKIP = frozenset({"placeholder", "literal", "schema"})
+
+
+_EXCERPT_CAP = 240
+
+
+def _first_line_excerpt(text: str, start: int, end: int, rule: str) -> str:
+    """Excerpt from the first physical line of a span; never later lines."""
+    line_start = text.rfind("\n", 0, start) + 1
+    nl = text.find("\n", line_start)
+    line_end = len(text) if nl == -1 else nl
+    if line_end > line_start and text[line_end - 1] == "\r":
+        line_end -= 1
+    if start - line_start > _EXCERPT_CAP // 2:
+        line_start = max(line_start, start - _EXCERPT_CAP // 2)
+    clip_end = min(line_end, line_start + _EXCERPT_CAP)
+    line = text[line_start:clip_end]
+    rel_s = max(0, min(len(line), start - line_start))
+    rel_e = max(rel_s, min(len(line), end - line_start))
+    if rel_s < rel_e:
+        return line[:rel_s] + f"[REDACTED:{rule}]" + line[rel_e:]
+    return line
 
 
 def _uuid_hex_spans(text: str) -> list[tuple[int, int]]:
@@ -948,6 +1059,25 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
             stripped = line.strip()
             if not stripped or stripped.startswith("#"):
                 continue
+            fence = _FENCE_OPEN_RE.match(line)
+            if fence:
+                mark = fence.group(2)[0]
+                mark_len = len(fence.group(2))
+                first_val: str | None = None
+                last_end = next_pos
+                for _ls2, line2, next2 in _iter_phys_lines(text, next_pos):
+                    st2 = line2.strip()
+                    if len(st2) >= mark_len and set(st2) <= {mark}:
+                        last_end = _ls2 + len(line2.rstrip("\r"))
+                        break
+                    if st2 and first_val is None:
+                        first_val = st2
+                    last_end = next2
+                if first_val and not _is_skipped_password_value(
+                    first_val, fullkey=fullkey, quoted=False, sep=sep
+                ):
+                    spans.append((match.start(), last_end, "password_assignment"))
+                break
             seq = _SEQ_ITEM_RE.match(line)
             if seq:
                 seq_indent, raw_val = seq.group(1), seq.group(2).strip()
@@ -958,6 +1088,25 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
                 ):
                     break
                 spans.append((match.start(), ls + len(line.rstrip("\r")), "password_assignment"))
+                break
+            dash = _DASH_ONLY_RE.match(line)
+            if dash:
+                dash_indent = dash.group(1)
+                for ls2, line2, _next2 in _iter_phys_lines(text, next_pos):
+                    st2 = line2.strip()
+                    if not st2 or st2.startswith("#"):
+                        continue
+                    ind2 = len(line2) - len(line2.lstrip(" \t"))
+                    if ind2 <= len(dash_indent):
+                        break
+                    if _is_skipped_password_value(
+                        st2, fullkey=fullkey, quoted=False, sep=sep
+                    ):
+                        break
+                    spans.append(
+                        (match.start(), ls2 + len(line2.rstrip("\r")), "password_assignment")
+                    )
+                    break
                 break
             lead = len(line) - len(line.lstrip(" \t"))
             rest = line.lstrip(" \t")
@@ -1030,8 +1179,21 @@ def _collect_spans(
             token, quoted, end = _password_token(match, piece)
             fullkey = match.group("fullkey")
             sep = match.groupdict().get("sep") or ":"
-            if _is_skipped_password_value(token, fullkey=fullkey, quoted=quoted, sep=sep):
+            kind = _password_skip_kind(
+                token, fullkey=fullkey, quoted=quoted, sep=sep
+            )
+            leftover = _leftover_span(piece, end)
+            if token == "\\" and leftover is None:
                 continue
+            if "\n" in raw or "\\n" in raw:
+                if token == "-" or _MAPPING_CHILD_RE.match(token):
+                    continue
+            if kind is not None:
+                if leftover is not None and kind in _SOFT_PASSWORD_SKIP:
+                    add(leftover[0], leftover[1], "password_assignment")
+                continue
+            if leftover is not None:
+                end = leftover[1]
             add(match.start(), end, "password_assignment")
         for match in PASSWORD_FLAG_RE.finditer(piece):
             token = match.group("uval")
@@ -1186,12 +1348,14 @@ def findings_from_text(
     findings: list[Finding] = []
     for start, end, rule in spans:
         line = bisect.bisect_right(starts, start)
+        excerpt = _first_line_excerpt(text, start, end, rule)
         findings.append(
             Finding(
                 path=path,
                 rule=rule,
-                message=f"{rule} match: [REDACTED:{rule}]",
+                message=f"{rule} match: {excerpt}",
                 line=line,
+                excerpt=excerpt,
             )
         )
     return findings
