@@ -307,10 +307,6 @@ _FENCE_OPEN_RE = re.compile(r"^([ \t]*)([`~]{3,})")
 _ASSIGN_TAIL_RE = re.compile(
     r"(?:\"[A-Za-z0-9_.-]+\"|'[A-Za-z0-9_.-]+'|[A-Za-z_][A-Za-z0-9_]*)\s*[:=]"
 )
-# Cheap gate before a full-line leftover pass on oversized lines.
-_PASSWORD_LINE_HINT = re.compile(
-    r"(?i)password|passwd|secret|token|pwd|api[ _-]?key|access[ _-]?key"
-)
 _MAPPING_CHILD_RE = re.compile(r"[A-Za-z_][\w-]*[ \t]*:")
 _BLOCK_INDICATOR_RE = re.compile(r"^[|>][-+]?$")
 URL_USERINFO_RE = re.compile(
@@ -1596,11 +1592,7 @@ def _sensitive_one(
         # Leftover cred starts and line_end use the whole physical line even
         # when single-line rules are windowed.
         phys_end = _phys_line_end(line, 0)
-        phys_creds = (
-            _line_cred_starts(line, 0, phys_end)
-            if _PASSWORD_LINE_HINT.search(line) is not None
-            else []
-        )
+        phys_creds = _line_cred_starts(line, 0, phys_end)
         for local, chunk in _iter_line_windows(line):
             spans.extend(
                 _collect_spans(

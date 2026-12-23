@@ -431,6 +431,12 @@ def _positive() -> list[str]:
         "cmd --" + "password TBD " + _LEAK,
         "cmd --" + "password null, " + _LEAK,
         "cmd --" + "pwd null " + _LEAK2,
+        # review 24
+        "DB_" + "PASS=null " + _LEAK,
+        "db_" + "pass: null " + _LEAK,
+        "mysql_" + 'pass: "TBD" ' + "987" + "6543",
+        "DB_" + "PASS=" + "Tr0u" + "b4dor3x " + _LEAK,
+        "user-" + "pass: *** \\" + "987" + "6543",
     ]
 
 
