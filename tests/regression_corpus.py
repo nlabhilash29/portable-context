@@ -26,6 +26,7 @@ _PHONE = "98765" + "43210"
 _TOKEN24 = "AbCdEfGhIjKlMnOpQrStUvWxYz012345"
 _PWDVAL = "s3cret" + "pass99"
 _LEAK = "Zq7" + "mKp2x"
+_LEAK2 = "Ab9" + "xKp2m"
 
 
 def _pem() -> str:
@@ -379,6 +380,24 @@ def _positive() -> list[str]:
         "pass" + 'word: "n/a"} ' + _LEAK,
         '{"pass' + 'word": "TBD"} ' + _LEAK,
         "pass" + 'word: "null" "' + _LEAK + '"',
+        # review 19
+        "pass" + "word: null, " + _LEAK + " " + _LEAK2,
+        "pass" + "word: null " + _LEAK + " " + _LEAK2,
+        "pass" + 'word: "TBD" "' + _LEAK + '" "' + _LEAK2 + '"',
+        "pass" + 'word: "TBD" } ' + _LEAK + " " + _LEAK2,
+        "pass" + "word: null, rotated to " + _LEAK + " then " + _LEAK2,
+        "pass" + "word: null, " + _LEAK + ", " + _LEAK2,
+        "api_" + "key: null, " + _LEAK + " " + _LEAK2,
+        '{"pass' + 'word": null, "old": "' + _LEAK + '", "new": "' + _LEAK2 + '"}',
+        "pass" + 'word: "TBD"' + _LEAK,
+        "pass" + 'word:"TBD"' + _LEAK,
+        "pass" + 'word="TBD"' + _LEAK,
+        "pass" + 'word = "TBD"' + _LEAK,
+        "pass" + 'word: "n/a"' + _LEAK,
+        "pass" + 'word: "null"' + _LEAK,
+        "pass" + 'word: "required"' + _LEAK,
+        "pass" + 'word: "?"' + _LEAK,
+        "pass" + "word: null" + "\u00a0" + _LEAK,
     ]
 
 
@@ -485,6 +504,24 @@ def _benign() -> list[str]:
         "pass" + "word: ***",
         '{"pass' + 'word": "TBD"}',
         "pass" + 'word: "n/a"}',
+        # review 19
+        "pass" + 'word: "TBD", timeout=30',
+        "pass" + "word: TBD, timeout=30",
+        "pass" + "word: n/a, timeout=30",
+        "pass" + 'word: "unknown", timeout=30',
+        "pass" + 'word: "TBD", port=5432',
+        "pass" + 'word: "TBD", retries=3',
+        "call(" + 'password="TBD", timeout=30)',
+        "pass" + "word: null" + "\u00a0",
+        "pass" + 'word: "TBD"' + "\u00a0",
+        "pass" + 'word: "TBD"' + "\u00a0" + "}",
+        "pass" + "word: TBD" + "\u00a0",
+        "pass" + "word: null" + "\u00a0" + "# see docs",
+        "pass" + "word: null" + "\u3000",
+        "pass" + "word: null" + "\u2007",
+        "pass" + "word: null" + "\u202f",
+        "pass" + "word: null" + "\u2009",
+        "pass" + "word: null" + "\u2003",
     ]
 
 
