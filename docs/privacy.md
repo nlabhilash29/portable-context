@@ -58,8 +58,8 @@ Always (tree scan, `redact()`, `scan_proposal_text()`):
 - `sk-` / `sk-proj-` / `sk-svcacct-` long tokens
 - `sk-ant-`
 - GitHub `ghp_` / `gho_` / `ghu_` / `ghr_` / `ghs_` (36) and `github_pat_`
-- `AKIA…` access keys; `aws_secret_access_key=` / `secret_access_key=` 40-char
-  assignments
+- `AKIA…` access keys; `aws_secret_access_key` / `secret_access_key` followed
+  by `=` and a 40-char value
 - Slack `xox[baprs]-`
 - Google `AIza` + 35 `0-9A-Za-z_-`
 - Groq `gsk_`, Hugging Face `hf_`, xAI `xai-` (long tokens)
@@ -67,22 +67,31 @@ Always (tree scan, `redact()`, `scan_proposal_text()`):
 - PEM/PGP private keys from `BEGIN` through `END` (or EOF), including
   JSON-escaped `\n` bodies: RSA / EC / OPENSSH / DSA / ENCRYPTED PRIVATE KEY
   and PGP PRIVATE KEY BLOCK
-- Assignments to `password` / `passwd` / `pwd` / `secret` / `secret_key` /
-  `api_key` (any number of name segments: `DB_PASSWORD`, `MYSQL_ROOT_PASSWORD`,
-  `DJANGO_SECRET_KEY`, `SECRET_KEY`, `PGPASSWORD`, `client_secret`). JSON
-  objects that quote the key and the value (including backslash-escaped quotes)
-  and quoted multi-word values are included. URL userinfo (the password between
-  the first colon after `://` and the `@`) is redacted.
+- Assignments to `password` / `passwd` / `pwd` / `secret` / `secret key` /
+  `api key` / `access key` / `auth token` (spaces or `_`/`-`; any number of
+  name segments: `DB_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `DJANGO_SECRET_KEY`,
+  `SECRET_KEY`, `PGPASSWORD`, `client_secret`). JSON objects that quote the
+  key and the value (including backslash-escaped quotes) and quoted multi-word
+  values are included. YAML block scalars (`|` / `>` / `|-` / `>-`) redact the
+  indented block; same-indent dash sequences under a password key, and
+  comment-only skipped continuation lines, are included. URL userinfo (the
+  password between the colon after `://` and the `@`, including an empty
+  username) is redacted.
+  A JSON-escaped `\n` / `\r` / `\t` is a token boundary for prefix, OTP,
+  assignment, and PAN rules. Overlapping redaction spans are merged (union).
+  One oversized line windows single-line rules only; multi-line rules still
+  run on the full text.
 - High-entropy values assigned to secret-like keys
 - OTP / one-time / verification-code phrases, with up to three short fillers
   (`is` / `was` / `for` / `login` / `code` / `sent` / `received` / …) before
-  4–8 digits. Emphasis (`*` `_`) and backticks around the key or the digits
-  still match.
-- Luhn-valid card numbers; PAN; Aadhaar (`Aadhaar number` / `No.` / `is`, and
-  grouped 4-4-4)
-- Phones including `+91` and parenthesized / 5-5 groups. Digit lookarounds
-  only; matches inside a UUID or a contiguous hex run of ≥16 characters that
-  contains a–f are skipped
+  4–8 digits, and digits-first forms (4–8 digits within about four words
+  before the OTP / verification / one-time phrase). Emphasis (`*` `_`) and
+  backticks around the key or the digits still match.
+- Luhn-valid card numbers; PAN; Aadhaar / Aadhar (`number` / `No.` / `is` /
+  `card`, and grouped 4-4-4)
+- Phones including `+91`, an optional leading trunk `0`, and parenthesized /
+  5-5 groups. Digit lookarounds only; matches inside a UUID or a contiguous
+  hex run of ≥16 characters that contains a–f are skipped
 - Emails except `example.com` / `example.org` / `example.net`, `@2x.png`-style
   asset suffixes, local-part `git` remotes, and `user@host:` immediately
   followed by a non-space path that contains `/` or starts with `~`.

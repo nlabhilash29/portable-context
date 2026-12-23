@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from functools import lru_cache
-from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -38,13 +37,3 @@ def validate_frontmatter(meta: dict[str, Any], *, inbox: bool = False) -> list[s
         f"{'/'.join(str(p) for p in err.path) or '<root>'}: {err.message}"
         for err in validator.iter_errors(meta)
     ]
-
-
-def print_schema(kind: str = "concept") -> str:
-    name = "inbox.schema.json" if kind == "inbox" else "portable-context.schema.json"
-    return json.dumps(_load_schema(name), indent=2) + "\n"
-
-
-def schema_path(kind: str = "concept") -> Path:
-    name = "inbox.schema.json" if kind == "inbox" else "portable-context.schema.json"
-    return data_path("schema", name)

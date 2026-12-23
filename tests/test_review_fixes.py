@@ -528,6 +528,7 @@ def test_simplifications_removed_dead_surface() -> None:
 
     assert "skip_scan" not in signature(apply).parameters
     assert "create_remote" not in signature(init_instance).parameters
+    assert "private" not in signature(init_instance).parameters
     dest = destination_for(
         {"type": "fact", "id": "x.y", "target_path": "evil.md"}, Path("/tmp/inst")
     )
@@ -537,8 +538,18 @@ def test_simplifications_removed_dead_surface() -> None:
     assert "claude-session-end" not in result.output
     init_help = runner.invoke(main, ["init", "--help"])
     assert "--create-remote" not in init_help.output
+    assert "--private" not in init_help.output
+    assert "--public" not in init_help.output
     schema_help = runner.invoke(main, ["schema", "--help"])
     assert schema_help.exit_code != 0
+    import portable_context.schema as schema_mod
+
+    assert not hasattr(schema_mod, "print_schema")
+    assert not hasattr(schema_mod, "schema_path")
+    assert "scan_on_commit" not in Path("templates/instance/context.yaml").read_text(encoding="utf-8")
+    assert "scan_on_commit" not in Path("examples/jordan-vale/context.yaml").read_text(encoding="utf-8")
+    assert "pctx scan --public" not in Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
+    assert "pctx scan --public" in Path(".github/workflows/privacy.yml").read_text(encoding="utf-8")
     assert not Path("templates/core").exists() or not any(Path("templates/core").iterdir())
     assert not Path("adapters").exists()
     assert not Path("docs/ALLOWED_CONTACTS").exists()

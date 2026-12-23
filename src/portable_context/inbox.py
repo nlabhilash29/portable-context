@@ -10,6 +10,7 @@ from typing import Any
 from portable_context.concept import (
     dump_frontmatter,
     load_concepts,
+    parse_concept,
     split_frontmatter,
     destination_for,
 )
@@ -88,7 +89,7 @@ def propose(
             payload["privacy"] = "instance_only"
     if "updated_at" not in payload:
         payload["updated_at"] = now.date().isoformat()
-    if not payload.get("permalink") and payload.get("id"):
+    if creating_new and not payload.get("permalink") and payload.get("id"):
         payload["permalink"] = permalink_from_id(str(payload["id"]))
     extra = load_extra_patterns(instance_root)
     payload = redact_data(payload, extra=extra)
@@ -116,7 +117,7 @@ def _concept_meta(meta: dict[str, Any], *, update: bool = False) -> dict[str, An
     out.pop("source_span", None)
     if not update and "status" not in out:
         out["status"] = "active"
-    if not out.get("permalink") and out.get("id"):
+    if not update and not out.get("permalink") and out.get("id"):
         out["permalink"] = permalink_from_id(str(out["id"]))
     return out
 
@@ -174,8 +175,19 @@ def apply_proposal(instance_root: Path, proposal_path: Path) -> Path:
     if action == "supersede":
         dest = destination_for(concept_meta, instance_root)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(dump_frontmatter(concept_meta, body), encoding="utf-8")
-        old_ids = list(meta.get("supersedes") or [])
+        old_ids = [str(x) for x in (meta.get("supersedes") or [])]
+        if ident and ident in old_ids:
+            raise ValueError(
+                f"refusing to supersede: new id {ident!r} equals a superseded id"
+            )
+        if dest.exists():
+            occupying = parse_concept(dest)
+            occ_id = occupying.id if occupying is not None else None
+            if occ_id is None or occ_id not in old_ids:
+                label = occ_id if occ_id is not None else "a different file"
+                raise ValueError(
+                    f"refusing to supersede: {dest} is occupied by {label}"
+                )
         archive = instance_root / "archive"
         archive.mkdir(parents=True, exist_ok=True)
         for old_id in old_ids:
@@ -192,6 +204,7 @@ def apply_proposal(instance_root: Path, proposal_path: Path) -> Path:
                 archived = archive / f"{old_path.stem}-{n}{old_path.suffix}"
             archived.write_text(dump_frontmatter(old_meta, old_body), encoding="utf-8")
             old_path.unlink()
+        dest.write_text(dump_frontmatter(concept_meta, body), encoding="utf-8")
         _archive_proposal(instance_root, proposal_path)
         return dest
 

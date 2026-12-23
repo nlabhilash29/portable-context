@@ -32,15 +32,15 @@ path**; anything outside them relies on review. Enforcement is regex + entropy
 
 Detected categories (always, including instance `pctx scan --path .`):
 
-- API keys/tokens: `sk-` / `sk-proj-` / `sk-svcacct-`, `sk-ant-`, `ghp_` / `gho_` / `ghu_` / `ghr_` / `ghs_`, `github_pat_`, `AKIA`, Slack `xox[baprs]-`, Google `AIza` (35), Groq `gsk_`, Hugging Face `hf_`, xAI `xai-`, JWTs (`eyJ…`)
-- AWS secret access key in assignment context (`aws_secret_access_key=…`)
-- `password` / `passwd` / `pwd` / `secret` / `SECRET_KEY` / `api_key` assignments (JSON, escaped JSON, env names like `MYSQL_ROOT_PASSWORD`). Skips YAML/JSON literals, placeholders, `$NAME`/`${NAME}`/`$(cmd)`, shell `PWD=`, env lookups, type names, and a short schema-word list. Ordinary English after those keys is a finding — rephrase.
-- URL userinfo passwords (the substring after the first colon following `://` and before `@`)
-- Private keys (`BEGIN`/`END` PEM/PGP blocks, including JSON-escaped newlines)
+- API keys/tokens: `sk-` / `sk-proj-` / `sk-svcacct-`, `sk-ant-`, `ghp_` / `gho_` / `ghu_` / `ghr_` / `ghs_`, `github_pat_`, `AKIA`, Slack `xox[baprs]-`, Google `AIza` (35), Groq `gsk_`, Hugging Face `hf_`, xAI `xai-`, JWTs (`eyJ…`). JSON-escaped `\n`/`\r`/`\t` counts as a token boundary
+- AWS secret-access-key assignments (`aws_secret_access_key` followed by `=` and a 40-char value)
+- `password` / `passwd` / `pwd` / `secret` / `secret key` / `api key` / `access key` / `auth token` assignments (spaces or `_`/`-`; JSON; YAML `|`/`>` block scalars and dash-item sequences). Skips YAML/JSON literals, placeholders, `$NAME`/`${NAME}`/`$(cmd)`, shell `PWD=`, env lookups, type names, and a short schema-word list. Ordinary English after those keys is a finding — rephrase
+- URL userinfo passwords (after `://`, including empty username `redis://:` then password then `@host`)
+- Private keys (`BEGIN`/`END` PEM/PGP blocks, including JSON-escaped newlines). Overlapping spans are merged (union)
 - High-entropy values assigned to secret-like keys
-- OTP / verification-code phrases (up to three short fillers including `for`/`login`/`is`/`code`/`sent`/`received`) followed by 4–8 digits; markdown emphasis/backticks around the key or digits are still findings
-- Luhn-valid card numbers; PAN; labeled Aadhaar (fillers like `number`/`No.`/`is`)
-- Phones including `+91` (not 10-digit runs inside UUIDs or hex tokens ≥16 chars that contain a–f)
+- OTP / verification-code phrases (up to three short fillers including `for`/`login`/`is`/`code`/`sent`/`received`) followed by 4–8 digits, and digits-first forms (digits then “is your OTP”); markdown emphasis/backticks around the key or digits are still findings
+- Luhn-valid card numbers; PAN; labeled Aadhaar / Aadhar (`number` / `No.` / `is` / `card`)
+- Phones including `+91` and an optional trunk `0` before a 10-digit mobile; not 10-digit runs inside UUIDs or hex tokens ≥16 chars that contain a–f
 - Emails except `example.com` / `example.org` / `example.net`, `@2x.png`-style assets, `git@host` remotes, and `user@host:` paths that contain `/` or start with `~`
 - Instance `privacy.deny_patterns_extra` from `context.yaml`
 

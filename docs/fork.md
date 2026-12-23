@@ -17,7 +17,7 @@ pipx install .
 ## 2. Create a private instance
 
 ```bash
-pctx init --repo YOU/my-context --private
+pctx init --repo YOU/my-context
 # local files land in ~/.portable-context
 # then: gh repo create YOU/my-context --private --source ~/.portable-context --push
 ```

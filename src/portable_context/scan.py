@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import math
 import os
 import re
@@ -48,21 +49,24 @@ SKIP_DIR_NAMES = {
 
 _MK = r"[*_`]{0,6}"
 _OTP_FILLERS = r"is|was|the|a|an|code|for|login|to|your|my|sent|received"
+# JSON-escaped \n / \r / \t is two chars (`\` + letter); `\b` does not fire after `n`.
+_B = r"(?:(?<=\\[nrt])|\b)"
+_BA = r"(?:(?<=\\[nrt])|(?<![A-Za-z0-9]))"
 
 # Secret-shaped patterns. Prefixes in prose without a long token must not trip CI.
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("openai_api_key", re.compile(r"\bsk-(?!ant-)(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b")),
-    ("anthropic_api_key", re.compile(r"\bsk-ant-[A-Za-z0-9\-_]{20,}\b")),
-    ("github_pat", re.compile(r"\bghp_[A-Za-z0-9]{36}\b")),
-    ("github_token", re.compile(r"\bgh[ours]_[A-Za-z0-9]{36}\b")),
-    ("github_fine_grained_pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
-    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
-    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
-    ("groq_api_key", re.compile(r"\bgsk_[A-Za-z0-9]{20,}\b")),
-    ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{20,}\b")),
-    ("xai_api_key", re.compile(r"\bxai-[A-Za-z0-9]{20,}\b")),
-    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
+    ("openai_api_key", re.compile(_B + r"sk-(?!ant-)(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b")),
+    ("anthropic_api_key", re.compile(_B + r"sk-ant-[A-Za-z0-9\-_]{20,}\b")),
+    ("github_pat", re.compile(_B + r"ghp_[A-Za-z0-9]{36}\b")),
+    ("github_token", re.compile(_B + r"gh[ours]_[A-Za-z0-9]{36}\b")),
+    ("github_fine_grained_pat", re.compile(_B + r"github_pat_[A-Za-z0-9_]{20,}\b")),
+    ("aws_access_key", re.compile(_B + r"AKIA[0-9A-Z]{16}\b")),
+    ("slack_token", re.compile(_B + r"xox[baprs]-[A-Za-z0-9-]{10,}\b")),
+    ("google_api_key", re.compile(_B + r"AIza[0-9A-Za-z_-]{35}\b")),
+    ("groq_api_key", re.compile(_B + r"gsk_[A-Za-z0-9]{20,}\b")),
+    ("huggingface_token", re.compile(_B + r"hf_[A-Za-z0-9]{20,}\b")),
+    ("xai_api_key", re.compile(_B + r"xai-[A-Za-z0-9]{20,}\b")),
+    ("jwt", re.compile(_B + r"eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
     (
         "private_key",
         re.compile(
@@ -79,7 +83,8 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
                 [
                     r"(?i)",
                     _MK,
-                    r"\b(?:(?:your|my)\s+){0,1}(?:one[ -]?time (?:password|passcode|code)|",
+                    _B,
+                    r"(?:(?:your|my)\s+){0,1}(?:one[ -]?time (?:password|passcode|code)|",
                     r"onetime (?:password|passcode|code)|otp|",
                     r"verification code|verify(?:ification)? code)",
                     _MK,
@@ -94,12 +99,31 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             )
         ),
     ),
+    (
+        "otp_phrase",
+        re.compile(
+            "".join(
+                [
+                    r"(?i)",
+                    _BA,
+                    r"(?<!\d)\d{4,8}(?!\d)",
+                    r"(?:\s+\S+){0,4}?",
+                    r"\s+",
+                    r"(?:(?:is|as)\s+(?:your|the)\s+)?",
+                    r"(?:one[ -]?time (?:password|passcode|code)|",
+                    r"onetime (?:password|passcode|code)|otp|",
+                    r"verification code|verify(?:ification)? code)",
+                    r"\b",
+                ]
+            )
+        ),
+    ),
 ]
 
-PAN_RE = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")
+PAN_RE = re.compile(_B + r"[A-Z]{5}[0-9]{4}[A-Z]\b")
 # Labeled Aadhaar with short fillers; unlabeled grouped 4-4-4 is fail-closed.
 AADHAAR_LABELED_RE = re.compile(
-    r"(?i)(?:aadhaar|uidai)(?:[\s.:-]{0,10}(?:number|no\.?|is|num|id|#)){0,3}[\s.:-]{0,10}"
+    r"(?i)(?:aadha?ar|uidai)(?:[\s.:-]{0,10}(?:number|no\.?|is|num|id|#|card)){0,3}[\s.:-]{0,10}"
     r"(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4}|\d{12})(?!\d)"
 )
 AADHAAR_GROUPED_RE = re.compile(r"(?<!\d)\d{4}[\s-]\d{4}[\s-]\d{4}(?!\d)")
@@ -115,23 +139,27 @@ PHONE_RE = re.compile(
     r"|(?<!\d)\(?\+91\)?[\s.-]*\(?[6-9]\d{4}\)?[\s.-]*\d{5}(?!\d)"
     r"|(?<!\d)\+91[\s-]?[6-9]\d{9}(?!\d)"
     r"|(?<!\d)91[\s-]?[6-9]\d{4}[\s-]?\d{5}(?!\d)"
-    r"|(?<!\d)[6-9]\d{4}[\s-]\d{5}(?!\d)"
-    r"|(?<!\d)[6-9]\d{9}(?!\d)"
+    r"|(?<!\d)0?[6-9]\d{4}[\s-]\d{5}(?!\d)"
+    r"|(?<!\d)0?[6-9]\d{9}(?!\d)"
     r")"
 )
-_ASSIGN_KEY = r"password|passwd|pwd|secret_key|api[_-]?key|auth[_-]?token|secret"
+_ASSIGN_KEY = (
+    r"password|passwd|pwd|secret[ _-]?key|api[ _-]?key|"
+    r"auth[ _-]?token|access[ _-]?key|secret"
+)
 _ASSIGN_QUOT = r'(?:\\"|\\\'|"|\')'
 _NAME_SEGS = r"(?:[A-Za-z0-9]+[_-]){0,6}[A-Za-z0-9]{0,16}"
 _UVAL = r"[^\s,;]+"
 ASSIGNED_SECRET_RE = re.compile(
     "".join(
         [
-            r"(?i)(?<![A-Za-z0-9])",
+            r"(?i)",
+            _BA,
             _ASSIGN_QUOT,
             r"?",
             r"(?:",
             _NAME_SEGS,
-            r"(?:api[_-]?key|auth[_-]?token|secret_key|secret|password|passwd))",
+            r"(?:api[ _-]?key|auth[ _-]?token|secret[ _-]?key|access[ _-]?key|secret|password|passwd))",
             _ASSIGN_QUOT,
             r"?",
             r"[ \t]{0,10}[:=][ \t]{0,10}",
@@ -149,7 +177,8 @@ AWS_SECRET_ASSIGN_RE = re.compile(
 PASSWORD_ASSIGN_RE = re.compile(
     "".join(
         [
-            r"(?i)(?<![A-Za-z0-9])",
+            r"(?i)",
+            _BA,
             r"(?P<lq>",
             _ASSIGN_QUOT,
             r")?",
@@ -177,11 +206,11 @@ PASSWORD_ASSIGN_RE = re.compile(
         ]
     )
 )
-# Empty value on the next line. Key must start the line (Python if-colon stays clean).
-PASSWORD_CONTINUE_RE = re.compile(
+# Empty key line for next-line / block-scalar / sequence values. Line-start only.
+PASSWORD_KEY_LINE_RE = re.compile(
     "".join(
         [
-            r"(?im)^[ \t]{0,10}(?:-[ \t]{0,10})?",
+            r"(?im)^(?P<indent>[ \t]{0,16})(?:-[ \t]{0,16})?",
             r"(?P<lq>",
             _ASSIGN_QUOT,
             r")?",
@@ -196,14 +225,18 @@ PASSWORD_CONTINUE_RE = re.compile(
             _ASSIGN_QUOT,
             r")?",
             r"(?:",
-            r"[ \t]{0,10}:[ \t]{0,10}\n(?P<yaml_indent>[ \t]+)(?P<yaml_val>(?![A-Za-z_][\w-]*[ \t]*:)[^\s][^\r\n]*)",
-            r"|[ \t]{0,10}=[ \t]{0,10}\n[ \t]{0,10}(?P<eq_val>[^\r\n]+)",
+            r"[ \t]{0,10}(?P<colon>:)[ \t]{0,10}(?P<block>[|>][-+]?)?",
+            r"|[ \t]{0,10}(?P<eq>=)[ \t]{0,10}",
             r")",
+            r"[ \t]{0,10}$",
         ]
     )
 )
+_SEQ_ITEM_RE = re.compile(r"^([ \t]*)-[ \t]+(\S.*)$")
+_MAPPING_CHILD_RE = re.compile(r"[A-Za-z_][\w-]*[ \t]*:")
+_BLOCK_INDICATOR_RE = re.compile(r"^[|>][-+]?$")
 URL_USERINFO_RE = re.compile(
-    r"(?i)\b[a-z][a-z0-9+.-]*://[^:@/\s'\"]+:(?P<pass>[^@/\s'\"]+)@"
+    r"(?i)\b[a-z][a-z0-9+.-]*://[^:@/\s'\"]*:(?P<pass>[^@/\s'\"]+)@"
 )
 UUID_RE = re.compile(
     r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
@@ -576,6 +609,8 @@ def _is_skipped_password_value(value: str, *, fullkey: str, quoted: bool = False
         return True
     if inner.lower() in SCHEMA_WORDS:
         return True
+    if _BLOCK_INDICATOR_RE.fullmatch(inner):
+        return True
     return False
 
 
@@ -597,14 +632,15 @@ def _inside_spans(spans: list[tuple[int, int]], start: int, end: int) -> bool:
 def _collapse_spans(spans: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
     if not spans:
         return []
-    spans = sorted(spans, key=lambda s: (s[0], -(s[1] - s[0])))
+    spans = sorted(spans, key=lambda s: (s[0], -s[1], s[2]))
     kept: list[tuple[int, int, str]] = []
-    last_end = -1
     for start, end, rule in spans:
-        if start < last_end:
+        if kept and start < kept[-1][1]:
+            prev_s, prev_e, prev_r = kept[-1]
+            if end > prev_e:
+                kept[-1] = (prev_s, end, prev_r)
             continue
         kept.append((start, end, rule))
-        last_end = end
     return kept
 
 
@@ -629,11 +665,86 @@ def _password_token(match: re.Match[str]) -> tuple[str, bool, int]:
         trimmed = _trim_trailing_delims(uval)
         end -= len(uval) - len(trimmed)
         return trimmed, False, end
-    for name in ("yaml_val", "eq_val"):
-        token = match.groupdict().get(name)
-        if token is not None:
-            return token, False, end
     return "", False, end
+
+
+def _iter_phys_lines(text: str, start: int):
+    pos = start
+    n = len(text)
+    while pos < n:
+        nl = text.find("\n", pos)
+        if nl == -1:
+            yield pos, text[pos:], n
+            return
+        line = text[pos:nl]
+        if line.endswith("\r"):
+            line = line[:-1]
+        yield pos, line, nl + 1
+        pos = nl + 1
+
+
+def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
+    """Next-line values, YAML block scalars, same-indent sequences, comment skips."""
+    spans: list[tuple[int, int, str]] = []
+    for match in PASSWORD_KEY_LINE_RE.finditer(text):
+        fullkey = match.group("fullkey")
+        key_indent = match.group("indent") or ""
+        is_eq = match.groupdict().get("eq") is not None
+        block = match.groupdict().get("block")
+        body_at = match.end()
+        if body_at < len(text) and text[body_at] == "\r":
+            body_at += 1
+        if body_at < len(text) and text[body_at] == "\n":
+            body_at += 1
+        if block:
+            last_end: int | None = None
+            first_token: str | None = None
+            for _ls, line, next_pos in _iter_phys_lines(text, body_at):
+                stripped = line.strip()
+                if not stripped:
+                    last_end = next_pos
+                    continue
+                indent = len(line) - len(line.lstrip(" \t"))
+                if indent <= len(key_indent):
+                    break
+                if first_token is None:
+                    first_token = stripped
+                last_end = next_pos
+            if last_end is None or first_token is None:
+                continue
+            if _is_skipped_password_value(first_token, fullkey=fullkey, quoted=False):
+                continue
+            spans.append((match.start(), last_end, "password_assignment"))
+            continue
+        for ls, line, next_pos in _iter_phys_lines(text, body_at):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            seq = _SEQ_ITEM_RE.match(line)
+            if seq:
+                seq_indent, raw_val = seq.group(1), seq.group(2).strip()
+                if len(seq_indent) < len(key_indent):
+                    break
+                if _is_skipped_password_value(raw_val, fullkey=fullkey, quoted=False):
+                    break
+                spans.append((match.start(), ls + len(line.rstrip("\r")), "password_assignment"))
+                break
+            lead = len(line) - len(line.lstrip(" \t"))
+            rest = line.lstrip(" \t")
+            if is_eq:
+                if _is_skipped_password_value(stripped, fullkey=fullkey, quoted=False):
+                    break
+                spans.append((match.start(), ls + len(line.rstrip("\r")), "password_assignment"))
+                break
+            if lead <= len(key_indent):
+                break
+            if _MAPPING_CHILD_RE.match(rest):
+                break
+            if _is_skipped_password_value(stripped, fullkey=fullkey, quoted=False):
+                break
+            spans.append((match.start(), ls + len(line.rstrip("\r")), "password_assignment"))
+            break
+    return spans
 
 
 def _collect_spans(
@@ -642,57 +753,70 @@ def _collect_spans(
     extra: list[re.Pattern[str]],
     uuid_hex: list[tuple[int, int]],
     origin: int,
+    mode: str = "all",
 ) -> list[tuple[int, int, str]]:
     spans: list[tuple[int, int, str]] = []
+    run_single = mode in {"all", "single"}
+    run_multi = mode in {"all", "multi"}
 
     def add(start: int, end: int, rule: str) -> None:
         spans.append((origin + start, origin + end, rule))
 
-    for rule, pattern in SECRET_PATTERNS:
-        for match in pattern.finditer(piece):
-            add(match.start(), match.end(), rule)
-    for match in PAN_RE.finditer(piece):
-        if match.group(0)[:4] in PAN_ALLOW:
-            continue
-        add(match.start(), match.end(), "pan")
-    for pattern in (AADHAAR_LABELED_RE, AADHAAR_GROUPED_RE):
-        for match in pattern.finditer(piece):
-            if _inside_spans(uuid_hex, origin + match.start(), origin + match.end()):
+    if run_single:
+        for rule, pattern in SECRET_PATTERNS:
+            if rule == "private_key":
                 continue
-            add(match.start(), match.end(), "aadhaar")
-    for match in CARD_RE.finditer(piece):
-        digits = re.sub(r"\D", "", match.group(0))
-        if 13 <= len(digits) <= 19 and luhn_ok(digits):
-            add(match.start(), match.end(), "card")
-    for match in AWS_SECRET_ASSIGN_RE.finditer(piece):
-        add(match.start(), match.end(), "aws_secret_access_key")
-    for match in ASSIGNED_SECRET_RE.finditer(piece):
-        token = match.group(1)
-        if _is_placeholder_secret(token):
-            continue
-        if _shannon(token) >= 4.0 and len(token) >= 24:
-            add(match.start(), match.end(), "high_entropy_secret")
-    for pattern in (PASSWORD_ASSIGN_RE, PASSWORD_CONTINUE_RE):
-        for match in pattern.finditer(piece):
+            for match in pattern.finditer(piece):
+                add(match.start(), match.end(), rule)
+        for match in PAN_RE.finditer(piece):
+            if match.group(0)[:4] in PAN_ALLOW:
+                continue
+            add(match.start(), match.end(), "pan")
+        for pattern in (AADHAAR_LABELED_RE, AADHAAR_GROUPED_RE):
+            for match in pattern.finditer(piece):
+                if _inside_spans(uuid_hex, origin + match.start(), origin + match.end()):
+                    continue
+                add(match.start(), match.end(), "aadhaar")
+        for match in CARD_RE.finditer(piece):
+            digits = re.sub(r"\D", "", match.group(0))
+            if 13 <= len(digits) <= 19 and luhn_ok(digits):
+                add(match.start(), match.end(), "card")
+        for match in AWS_SECRET_ASSIGN_RE.finditer(piece):
+            add(match.start(), match.end(), "aws_secret_access_key")
+        for match in ASSIGNED_SECRET_RE.finditer(piece):
+            token = match.group(1)
+            if _is_placeholder_secret(token):
+                continue
+            if _shannon(token) >= 4.0 and len(token) >= 24:
+                add(match.start(), match.end(), "high_entropy_secret")
+        for match in PASSWORD_ASSIGN_RE.finditer(piece):
             token, quoted, end = _password_token(match)
             fullkey = match.group("fullkey")
             if _is_skipped_password_value(token, fullkey=fullkey, quoted=quoted):
                 continue
             add(match.start(), end, "password_assignment")
-    for match in URL_USERINFO_RE.finditer(piece):
-        add(match.start("pass"), match.end("pass"), "url_userinfo")
-    for match in EMAIL_RE.finditer(piece):
-        email = match.group(0)
-        if _is_skipped_email(email, piece, match.end()):
-            continue
-        add(match.start(), match.end(), "email")
-    for match in PHONE_RE.finditer(piece):
-        if _inside_spans(uuid_hex, origin + match.start(), origin + match.end()):
-            continue
-        add(match.start(), match.end(), "phone")
-    for pattern in extra:
-        for match in pattern.finditer(piece):
-            add(match.start(), match.end(), "extra_denylist")
+        for match in URL_USERINFO_RE.finditer(piece):
+            add(match.start("pass"), match.end("pass"), "url_userinfo")
+        for match in EMAIL_RE.finditer(piece):
+            email = match.group(0)
+            if _is_skipped_email(email, piece, match.end()):
+                continue
+            add(match.start(), match.end(), "email")
+        for match in PHONE_RE.finditer(piece):
+            if _inside_spans(uuid_hex, origin + match.start(), origin + match.end()):
+                continue
+            add(match.start(), match.end(), "phone")
+        for pattern in extra:
+            for match in pattern.finditer(piece):
+                add(match.start(), match.end(), "extra_denylist")
+    if run_multi:
+        for rule, pattern in SECRET_PATTERNS:
+            if rule != "private_key":
+                continue
+            for match in pattern.finditer(piece):
+                add(match.start(), match.end(), rule)
+        for start, end, rule in _password_multiline_spans(piece):
+            add(start, end, rule)
     return spans
 
 
@@ -710,38 +834,108 @@ def _iter_line_windows(line: str) -> list[tuple[int, str]]:
     return out
 
 
+def _json_ws_view(text: str) -> tuple[str, list[int]] | None:
+    """Unescape JSON ``\\n`` / ``\\r`` / ``\\t`` and map unescaped indexes to original."""
+    if "\\n" not in text and "\\r" not in text and "\\t" not in text:
+        return None
+    parts: list[str] = []
+    orig_map: list[int] = []
+    mapping = {"n": "\n", "r": "\r", "t": "\t"}
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "\\" and i + 1 < n and text[i + 1] in mapping:
+            orig_map.append(i)
+            parts.append(mapping[text[i + 1]])
+            i += 2
+            continue
+        orig_map.append(i)
+        parts.append(text[i])
+        i += 1
+    orig_map.append(len(text))
+    return "".join(parts), orig_map
+
+
+def _sensitive_one(
+    text: str, extra: list[re.Pattern[str]]
+) -> list[tuple[int, int, str]]:
+    uuid_hex = _uuid_hex_spans(text)
+    lines = text.splitlines(keepends=True)
+    if not any(len(line) > LINE_SCAN_LIMIT for line in lines):
+        return _collect_spans(text, extra=extra, uuid_hex=uuid_hex, origin=0, mode="all")
+    # Always run multi-line rules on the full text; window only oversized lines
+    # for single-line rules.
+    spans = _collect_spans(text, extra=extra, uuid_hex=uuid_hex, origin=0, mode="multi")
+    pos = 0
+    for line in lines:
+        for local, chunk in _iter_line_windows(line):
+            spans.extend(
+                _collect_spans(
+                    chunk, extra=extra, uuid_hex=uuid_hex, origin=pos + local, mode="single"
+                )
+            )
+        pos += len(line)
+    return spans
+
+
 def sensitive_spans(
     text: str, extra: list[re.Pattern[str]] | None = None
 ) -> list[tuple[int, int, str]]:
     """One rule set for tree scan, redact(), and scan_proposal_text()."""
     extra = extra or []
-    uuid_hex = _uuid_hex_spans(text)
-    lines = text.splitlines(keepends=True)
-    if not any(len(line) > LINE_SCAN_LIMIT for line in lines):
-        return _collapse_spans(_collect_spans(text, extra=extra, uuid_hex=uuid_hex, origin=0))
-    spans: list[tuple[int, int, str]] = []
-    pos = 0
-    for line in lines:
-        for local, chunk in _iter_line_windows(line):
-            spans.extend(
-                _collect_spans(chunk, extra=extra, uuid_hex=uuid_hex, origin=pos + local)
-            )
-        pos += len(line)
+    spans = _sensitive_one(text, extra)
+    view = _json_ws_view(text)
+    if view is not None:
+        unesc, orig_map = view
+        last = len(orig_map) - 1
+        for start, end, rule in _sensitive_one(unesc, extra):
+            if start < 0 or end > last:
+                continue
+            spans.append((orig_map[start], orig_map[end], rule))
     return _collapse_spans(spans)
+
+
+def _redact_join(text: str, spans: list[tuple[int, int, str]]) -> str:
+    if not spans:
+        return text
+    parts: list[str] = []
+    last = 0
+    for start, end, rule in spans:
+        parts.append(text[last:start])
+        parts.append(f"[REDACTED:{rule}]")
+        last = end
+    parts.append(text[last:])
+    return "".join(parts)
 
 
 def findings_from_text(
     path: Path, text: str, extra: list[re.Pattern[str]] | None = None
 ) -> list[Finding]:
+    spans = sensitive_spans(text, extra=extra)
+    if not spans:
+        return []
+    starts = [0]
+    for i, ch in enumerate(text):
+        if ch == "\n":
+            starts.append(i + 1)
+    line_excerpts: dict[int, str] = {}
     findings: list[Finding] = []
-    for start, end, rule in sensitive_spans(text, extra=extra):
-        snippet = text[start:end][:12]
+    for start, end, rule in spans:
+        line = bisect.bisect_right(starts, start)
+        if line not in line_excerpts:
+            ls = starts[line - 1]
+            le = starts[line] - 1 if line < len(starts) else len(text)
+            overlapping = [
+                (max(s, ls), min(e, le), r) for s, e, r in spans if s < le and e > ls
+            ]
+            line_excerpts[line] = _redact_join(text[ls:le], [(s - ls, e - ls, r) for s, e, r in overlapping])
+        snippet = line_excerpts[line][:12]
         findings.append(
             Finding(
                 path=path,
                 rule=rule,
                 message=f"{rule} match: {snippet}…",
-                line=_line_no(text, start),
+                line=line,
             )
         )
     return findings
@@ -832,10 +1026,7 @@ def redact(
         return text
     if extra is None:
         extra = load_extra_patterns(instance_root)
-    out = text
-    for start, end, rule in reversed(sensitive_spans(text, extra=extra)):
-        out = out[:start] + f"[REDACTED:{rule}]" + out[end:]
-    return out
+    return _redact_join(text, sensitive_spans(text, extra=extra))
 
 
 def redact_data(

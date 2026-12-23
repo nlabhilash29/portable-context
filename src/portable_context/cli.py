@@ -14,7 +14,7 @@ from portable_context.distill import distill_path
 from portable_context.hook import enqueue as hook_enqueue
 from portable_context.initcmd import init_instance
 from portable_context.install import SUPPORTED_HARNESSES, install
-from portable_context.inbox import apply_proposal, list_inbox, propose
+from portable_context.inbox import _find_by_id, apply_proposal, list_inbox, propose
 from portable_context.paths import default_home
 from portable_context.providers import MissingKeyError
 from portable_context.pull import pull as pull_instance
@@ -50,21 +50,18 @@ def main() -> None:
 @main.command()
 @click.option("--repo", help="GitHub owner/name for the new instance (written into context.yaml).")
 @click.option("--path", "dest", type=click.Path(), default=None, help="Directory for the instance (default ~/.portable-context).")
-@click.option("--private/--public", default=True, help="Hint that the instance should be a private repo.")
 @click.option("--force", is_flag=True, help="Overwrite template files in a non-empty directory.")
-def init(repo: str | None, dest: str | None, private: bool, force: bool) -> None:
+def init(repo: str | None, dest: str | None, force: bool) -> None:
     """Create a new instance from templates/instance (no personal data)."""
     path = init_instance(
         dest=Path(dest) if dest else None,
         repo=repo,
-        private=private,
         force=force,
     )
     click.echo(f"initialized instance at {path}")
     click.echo("next: edit profile/working-style.md, then `pctx compile && pctx install --harness cursor`")
     if repo:
-        vis = "--private" if private else "--public"
-        click.echo(f"optional: gh repo create {repo} {vis} --source {path} --push")
+        click.echo(f"optional: gh repo create {repo} --private --source {path} --push")
 
 
 @main.command()
@@ -206,10 +203,12 @@ def inbox_propose(
         meta["core"] = core
     if action == "supersede" and supersedes:
         meta["supersedes"] = list(supersedes)
-    if action == "update":
-        propose_body = body or ""
-    else:
+    existing = _find_by_id(root, ident) if ident else None
+    creating_new = existing is None and action != "update"
+    if creating_new:
         propose_body = body or title
+    else:
+        propose_body = body or ""
     dest = propose(root, meta=meta, body=propose_body, harness=harness, session_id=session_id, action=action)
     click.echo(str(dest))
 

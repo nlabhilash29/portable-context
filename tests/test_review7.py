@@ -521,7 +521,7 @@ def test_init_substitutes_git_ref_and_prints_gh(tmp_path: Path) -> None:
         ["init", "--path", str(tmp_path / "inst2"), "--repo", "owner/ctx"],
     )
     assert result.exit_code == 0, result.output
-    assert "gh repo create owner/ctx" in result.output
+    assert "gh repo create owner/ctx --private --source" in result.output
     assert "--create-remote" not in result.output
 
 
@@ -530,8 +530,10 @@ def test_skill_and_install_docs_match_actual_paths() -> None:
     assert "~/.claude/" + "portable-context" not in skill
     assert "~/.agents/" + "portable-context" not in skill
     assert "~/.claude/CLAUDE.md" in skill
-    assert "../../docs/privacy.md" in skill
-    assert (Path("skills") / "portable-context" / ".." / ".." / "docs" / "privacy.md").resolve().is_file()
+    assert "https://github.com/nlabhilash29/portable-context/" in skill
+    assert "docs/privacy.md" in skill
+    assert "../../docs/privacy.md" not in skill
+    assert (Path("docs") / "privacy.md").resolve().is_file()
 
 
 def test_pip_git_spec_not_pypi() -> None:

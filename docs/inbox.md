@@ -22,7 +22,7 @@ Body: the concept body that will be stored.
    Overlay only fields the proposal actually set. `created_at`, `generated`,
    `verified`, `privacy`, and `core` are preserved unless present (`pctx inbox
    propose --core` / `--no-core`; omitted leaves `core` unchanged).
-2. `supersede` → write the new file, set old `status: superseded`, move old file to `archive/`. Never delete.
+2. `supersede` → archive the superseded concept(s) first (`status: superseded`, move to `archive/`), then write the new file. Never delete. Refuses if the destination is occupied by a different concept, or if the new id equals a superseded id.
 3. Privacy scan hits → refuse.
 4. `status: draft` is promoted to `active` on the written concept (apply is the human review step). The inbox file itself keeps `draft`.
 5. Applied proposals move to `inbox/applied/`.

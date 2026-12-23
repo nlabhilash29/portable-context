@@ -33,7 +33,6 @@ def init_instance(
     *,
     dest: Path | None = None,
     repo: str | None = None,
-    private: bool = True,
     force: bool = False,
 ) -> Path:
     dest = (dest or default_home()).expanduser().resolve()
@@ -71,6 +70,4 @@ def init_instance(
         text = text.replace("YOU/my-context", repo)
         readme.write_text(text, encoding="utf-8")
 
-    # privacy: this instance is personal. Do not mention that in generated facts.
-    _ = (private, os.environ.get("PCTX_REPO"))
     return dest

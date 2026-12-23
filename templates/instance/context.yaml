@@ -4,7 +4,6 @@ name: my-context
 remote: ""
 default_harness: cursor
 privacy:
-  scan_on_commit: true
   deny_patterns_extra: []
 compile:
   core_max_bytes: 24000

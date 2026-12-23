@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from portable_context.concept import load_context_yaml
+from portable_context.concept import split_frontmatter
 from portable_context.inbox import _find_by_id, propose
 from portable_context.paths import data_path
 from portable_context.providers import chat, resolve_provider
@@ -98,14 +99,10 @@ def distill_path(
         items = redact_data(_as_items(data), extra=extra)
         for item in items:
             body = str(item.get("body") or "").strip()
-            title = str(item.get("title") or "Untitled")
-            ident = str(item.get("id") or f"distill.{_slug(title)}")
-            existing = _find_by_id(instance_root, ident)
-            meta = {
-                "type": item.get("type") or "lesson",
+            ident = str(item.get("id") or "")
+            existing = _find_by_id(instance_root, ident) if ident else None
+            meta: dict[str, Any] = {
                 "id": ident,
-                "title": title,
-                "confidence": item.get("confidence") or "medium",
                 "source_span": item.get("source_span") or "",
                 "privacy_guess": item.get("privacy_guess") or "",
                 "sources": [
@@ -117,10 +114,26 @@ def distill_path(
                 ],
             }
             if existing is None:
+                title = str(item.get("title") or "Untitled")
+                if not ident:
+                    ident = f"distill.{_slug(title)}"
+                    meta["id"] = ident
+                meta["type"] = item.get("type") or "lesson"
+                meta["title"] = title
+                meta["confidence"] = item.get("confidence") or "medium"
                 meta["privacy"] = item.get("privacy_guess") or item.get("privacy") or "instance_only"
                 meta["generated"] = True
                 meta["verified"] = False
                 meta["status"] = "draft"
+                propose_body = body or title
+            else:
+                old_meta, _old_body = split_frontmatter(existing.read_text(encoding="utf-8"))
+                meta["type"] = item.get("type") or old_meta.get("type") or "lesson"
+                if item.get("title"):
+                    meta["title"] = item["title"]
+                if item.get("confidence"):
+                    meta["confidence"] = item["confidence"]
+                propose_body = body
             if "core" in item:
                 meta["core"] = bool(item.get("core"))
             errs = validate_frontmatter({**meta, "action": "add", "harness": "distill"}, inbox=True)
@@ -132,7 +145,7 @@ def distill_path(
                 propose(
                     instance_root,
                     meta=meta,
-                    body=body or title,
+                    body=propose_body,
                     harness="distill",
                     session_id=safe_name,
                     action="add",
