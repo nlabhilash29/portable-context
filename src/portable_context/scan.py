@@ -717,12 +717,12 @@ def _is_skipped_email(email: str, text: str, end: int) -> bool:
     if local == "git":
         return True
     if end < len(text) and text[end] == ":":
-        rest = text[end + 1 :]
-        if rest and rest[0] not in " \t\r\n":
-            i = 0
-            while i < len(rest) and rest[i] not in " \t\r\n":
-                i += 1
-            path = rest[:i]
+        i = end + 1
+        if i < len(text) and text[i] not in " \t\r\n":
+            j = i
+            while j < len(text) and text[j] not in " \t\r\n":
+                j += 1
+            path = text[i:j]
             if path.startswith("~") or path.startswith("/") or "/" in path:
                 return True
     return False
@@ -747,6 +747,9 @@ def _is_placeholder_secret(value: str) -> bool:
     if not inner:
         # Markup-only (``**``, ``*``) is not a placeholder; empty is.
         return not (raw and raw != inner)
+    # A glued ``:`` / ``=`` in front of a placeholder or [REDACTED:…] must
+    # not look like a leftover (``:[REDACTED:password_assignment]``).
+    inner = inner.lstrip(":=")
     # Entire value only — never a substring test. A lone trailing `|` or `.`
     # after a full placeholder is still the placeholder; `(rotated)` is not.
     candidate = inner
@@ -756,7 +759,8 @@ def _is_placeholder_secret(value: str) -> bool:
         return True
     if inner.startswith("<") and inner.endswith(">"):
         return True
-    if inner.startswith("${") and inner.endswith("}"):
+    # ``${IDENT}`` / ``$IDENT`` / ``$(cmd)`` only — not ``${PW}]secret}``.
+    if VAR_REF_RE.fullmatch(inner) is not None:
         return True
     if set(inner) <= {"*", "•", "x", "X"}:
         return True
@@ -930,7 +934,9 @@ def _token_might_be_credential_like(token: str) -> bool:
 def _dash_option_value(token: str) -> str | None:
     """Value of ``--name`` / ``--name=value`` / ``@name=value``, or None.
 
-    ``-9876543`` is a glued leftover, not a CLI option.
+    ``-9876543`` is a glued leftover, not a CLI option. ``-Zq7mKp2x`` /
+    ``--Zq7mKp2x`` (credential-like body, no ``=``) is leftover, not ``--name``.
+    ``--name=value`` is judged by the value in the leftover pass.
     """
     s = token.strip().strip("'\"")
     if s.startswith("-"):
@@ -964,11 +970,11 @@ def _word_is_credential_like(token: str) -> bool:
 
     Also true when that shape appears after stripping leading/trailing
     non-alphanumerics, or as a 6–8 digit run bounded by non-alphanumerics.
-    ``[REDACTED:…]`` placeholders stay excluded.
+    ``[REDACTED:…]`` placeholders stay excluded, including with a glued ``:``.
     """
     if not _token_might_be_credential_like(token):
         return False
-    inner = _strip_markup(token.strip().strip("'\""))
+    inner = _strip_markup(token.strip().strip("'\"")).lstrip(":=")
     if not inner:
         return False
     if (
@@ -977,6 +983,8 @@ def _word_is_credential_like(token: str) -> bool:
         or inner.lower() in YAML_JSON_LITERALS
         or inner.lower() in SCHEMA_WORDS
         or inner in {"[]", "{}"}
+        or _REDACTED_PLACEHOLDER_RE.fullmatch(inner.strip().rstrip(".,;")) is not None
+        or _alnum_core(inner).upper().startswith("REDACTED:")
     ):
         return False
     core = _alnum_core(inner)
@@ -1049,14 +1057,25 @@ def _line_cred_starts(text: str, line_start: int, line_end: int) -> list[int]:
             continue
         raw_tok = text[pos:j]
         # Own placeholders are mixed-case; they are not leftover secrets.
-        if _is_placeholder_secret(raw_tok) or _REDACTED_PLACEHOLDER_RE.fullmatch(
-            raw_tok.strip().rstrip(".,;")
+        # A glued ``:`` / ``=`` in front still counts as the placeholder.
+        stripped_tok = raw_tok.strip().strip("'\"").lstrip(":=").strip().rstrip(".,;")
+        if (
+            _is_placeholder_secret(raw_tok)
+            or _is_placeholder_secret(stripped_tok)
+            or _REDACTED_PLACEHOLDER_RE.fullmatch(raw_tok.strip().rstrip(".,;"))
+            or _REDACTED_PLACEHOLDER_RE.fullmatch(stripped_tok)
         ):
             pos = j
             continue
         opt_val = _dash_option_value(raw_tok)
         if opt_val is not None:
-            if opt_val and _option_value_is_leftover_cred(opt_val):
+            body = raw_tok.strip().strip("'\"").lstrip("-")
+            if "=" in body:
+                # --name=value: leftover only when the value is credential-like.
+                if opt_val and _option_value_is_leftover_cred(opt_val):
+                    starts.append(pos)
+            elif _word_is_credential_like(body):
+                # --name / -name: skip only when the body is not credential-like.
                 starts.append(pos)
             pos = j
             continue
@@ -1525,7 +1544,7 @@ def _collect_spans(
             raw = match.group(0)
             if "\n" in raw or "\\n" in raw:
                 line_start = piece.rfind("\n", 0, match.start()) + 1
-                if _PY_CTRL_LINE.match(piece[line_start:]):
+                if _PY_CTRL_LINE.match(piece, line_start):
                     continue
             token, quoted, end = _password_token(match, piece)
             fullkey = match.group("fullkey")

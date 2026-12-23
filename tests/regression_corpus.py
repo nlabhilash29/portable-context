@@ -449,6 +449,13 @@ def _positive() -> list[str]:
         "pass" + "word" + "\u00a0:\u00a0null " + _LEAK,
         "DB_" + "PASS" + "\u00a0=\u00a0null " + _LEAK,
         "cmd --" + "password" + "\u00a0null\u00a0" + _LEAK,
+        # review 26
+        "pass" + "word: null -" + _LEAK,
+        "cmd --" + "password null --" + _LEAK,
+        "pass" + "word: $PGPASS -" + _LEAK,
+        "pass" + "word: ${PW}-" + _LEAK,
+        '"' + "password" + '":`${PW}`]' + "Tr0u" + "b4dor3x} extra",
+        '"' + "password" + '":null' + _LEAK,
     ]
 
 
