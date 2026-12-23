@@ -339,6 +339,36 @@ def _positive() -> list[str]:
         "api_" + "key: null, " + _LEAK + " rotated",
         "pass" + "word: null, } " + _LEAK + " rotated",
         "pass" + "word: null, " + "482" + "913" + " rotated",
+        # review 17
+        "pass" + "word: null, " + "hunter" + "2 |",
+        "| pass" + "word | null | " + "hunter" + "2 |",
+        "pass" + "word: null | " + "sword" + "fish |",
+        "pass" + "word: null, " + "hunter" + "2 # rotated",
+        "pass" + "word: null, " + "hunter" + "2 )",
+        "pass" + "word: null, " + "hunter" + '2 "',
+        "pass" + "word: required, " + "hunter" + "2 |",
+        "api_" + "key: null, " + "hunter" + "2 |",
+        "pass" + "word: n/a, " + "hunter" + "2 |",
+        "pass" + "word: TBD, " + "hunter" + "2 |",
+        "pass" + "word: TBD, " + _LEAK + ": rotated",
+        "pass" + "word: n/a, " + _LEAK + ":",
+        "pass" + "word: ?, " + _LEAK + "= rotated",
+        "api_" + "key: unknown, " + _LEAK + ": ok",
+        "pass" + "word: **n/a**: " + _LEAK,
+        "pass" + "word: `n/a`: " + _LEAK,
+        "pass" + 'word: null "' + _LEAK + '"',
+        "pass" + 'word: null "' + _LEAK + '" rotated',
+        "pass" + "word: null '" + _LEAK + "'",
+        "pass" + 'word: required "' + _LEAK + '"',
+        "pass" + 'word: $DB_PASSWORD "' + _LEAK + '"',
+        "pass" + 'word: ${PW} "' + _LEAK + '"',
+        "**pass" + 'word:** null "' + _LEAK + '"',
+        "pass" + "word: null } " + _LEAK,
+        "pass" + "word: ***, " + _LEAK,
+        "pass" + "word: ***; " + _LEAK,
+        "pass" + "word: ***, rotated to " + _LEAK,
+        "| pass" + "word | *** | " + _LEAK + " |",
+        "pass" + "word: null, " + ("see " * 20) + _LEAK,
     ]
 
 
@@ -440,6 +470,9 @@ def _benign() -> list[str]:
         "pass" + "word: required min 8 chars",
         "pass" + "word: null see docs",
         "pass" + "word: null, port 5432",
+        '{"pass' + 'word": null}',
+        "pass" + "word: null # see docs",
+        "pass" + "word: ***",
     ]
 
 

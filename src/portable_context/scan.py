@@ -791,7 +791,7 @@ def _is_skipped_password_value(
 
 _LEFTOVER_WINDOW = 256
 _LEFTOVER_PUNCT = frozenset(".,;|")
-_SOFT_PASSWORD_SKIP = frozenset({"placeholder", "literal", "schema"})
+_SOFT_PASSWORD_SKIP = frozenset({"placeholder", "literal", "schema", "block"})
 _LEAD_CLOSERS = ")]}'\""
 _COMMA_CLOSERS = " \t)}]"
 _EOL_TRAIL = " \t'\"|,;)]}"
@@ -811,6 +811,19 @@ def _rest_is_line_end(text: str, idx: int, line_end: int) -> bool:
     while idx < line_end and text[idx] in _EOL_TRAIL:
         idx += 1
     return idx >= line_end or text[idx] == "#"
+
+
+def _chunk_is_single_leftover_token(chunk: str) -> bool:
+    """True when leftover is one token plus trail closers or a ``#`` comment."""
+    s = chunk.strip(" \t")
+    if not s:
+        return False
+    hash_at = s.find("#")
+    if hash_at != -1:
+        s = s[:hash_at].rstrip(" \t")
+    while s and s[-1] in _EOL_TRAIL:
+        s = s[:-1].rstrip(" \t")
+    return bool(s) and " " not in s and "\t" not in s
 
 
 def _token_might_be_credential_like(token: str) -> bool:
@@ -900,9 +913,11 @@ _REST_SCAN_KINDS = frozenset({"placeholder", "literal", "schema", "var"})
 def _is_bare_placeholder_ish(token: str) -> bool:
     """True for n/a, TBD, unknown, ? after markup/quotes and a trailing : or =."""
     inner = token.strip().strip("'\"")
-    inner = _strip_markup(inner).strip("*_`")
-    inner = inner.rstrip(":=").strip()
-    inner = _strip_markup(inner)
+    for _ in range(6):
+        nxt = _strip_markup(inner).strip("*_`").rstrip(":=").strip()
+        if nxt == inner:
+            break
+        inner = nxt
     return inner.lower() in _BARE_PLACEHOLDER_ISH
 
 
@@ -928,10 +943,7 @@ def _flag_leftover_tokens(
 ) -> tuple[int, int] | None:
     chunk = text[pos:window_end]
     if not _remainder_may_contain_cred(chunk):
-        if not single_eol:
-            return None
-        stripped = chunk.strip(" \t")
-        if not stripped or " " in stripped or "\t" in stripped:
+        if not single_eol or not _chunk_is_single_leftover_token(chunk):
             return None
     flagged: list[tuple[int, int]] = []
     tok_count = 0
@@ -1044,10 +1056,12 @@ def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
         else:
             tail = _ASSIGN_TAIL_RE.match(text[i:window_end])
             if tail is not None:
-                assign_tail = True
-                i += tail.end()
-                while i < line_end and text[i] in " \t":
-                    i += 1
+                key_part = tail.group(0).rstrip(" \t:=").strip().strip("'\"")
+                if not _token_might_be_credential_like(key_part):
+                    assign_tail = True
+                    i += tail.end()
+                    while i < line_end and text[i] in " \t":
+                        i += 1
         window_end = min(line_end, i + _LEFTOVER_WINDOW)
     elif i >= line_end or text[i] == "#":
         return None
@@ -1485,10 +1499,11 @@ def _collect_spans(
                     continue
             rest = None
             if leftover is None:
+                ish = _is_bare_placeholder_ish(token)
                 rest_at = _unpunctuated_rest_start(piece, end)
-                if rest_at is not None and (
-                    kind in _REST_SCAN_KINDS or _is_bare_placeholder_ish(token)
-                ):
+                if rest_at is None and ish:
+                    rest_at = end
+                if rest_at is not None and (kind in _REST_SCAN_KINDS or ish):
                     rest = _credential_like_line_rest(piece, rest_at)
             if kind is not None:
                 if leftover is not None and kind in _SOFT_PASSWORD_SKIP:
