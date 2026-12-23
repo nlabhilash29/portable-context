@@ -1,0 +1,7 @@
+# Blocked marks for public sample data (examples/, templates/).
+# Committed terms are synthetic. Real name / employer / handle stems belong in
+# the gitignored scanners/public-denylist.local.txt and/or the
+# PCTX_PUBLIC_DENYLIST environment variable (newline or comma separated).
+# CI should inject that variable from a repository secret.
+Jane Example
+ExampleCorp

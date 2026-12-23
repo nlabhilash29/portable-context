@@ -1,0 +1,9 @@
+repos:
+  - repo: local
+    hooks:
+      - id: pctx-scan
+        name: pctx scan
+        language: system
+        entry: pctx scan --path .
+        pass_filenames: false
+        always_run: true

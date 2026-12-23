@@ -1,2 +1,149 @@
-# portable-context
-Open, forkable framework for a personal cross-harness context layer
+# Portable Context
+
+Git-native, harness-disposable **context layer**. Schema, CLI (`pctx`), Agent
+Skills, and a privacy scanner. Your facts live in a **private instance repo**;
+this public repo is the framework only.
+
+License: **Apache-2.0**. Sample data is fictional (Jordan Vale at Northline).
+
+## Why
+
+Harness memory (Claude Code, Cursor, ChatGPT, …) is vendor-shaped and not
+yours. Portable Context is a markdown wiki you own, compiled into a small
+always-on `CORE.md` and installed into whatever tools you use this month.
+
+Compile and install make **zero LLM calls**. Distill is bring-your-own-key.
+
+## Privacy guarantees
+
+Deterministic gates **block and redact the listed categories at every write
+path**; anything outside them relies on review. Enforcement is regex + entropy
++ denylist code in `portable_context.scan`, not prompts.
+
+| Point | What happens |
+| --- | --- |
+| Capture (`pctx hook enqueue`) | Payload is redacted before `inbox/raw/` is written |
+| Distill | Transcript is redacted **before** it is sent to the provider; LLM output is redacted **before** the inbox file is written |
+| `pctx inbox propose` / MCP `propose_update` | Redact-then-write (same function); proposals are never applied automatically |
+| `pctx inbox apply` | Hard gate: refuse if any finding remains |
+| Pre-commit | Instance template runs `pctx scan --path .` **after** `pre-commit install`; `--no-verify` bypasses it |
+| CI | Push/PR workflows run `pctx scan` and fail on findings — this is the always-on gate |
+| Public-repo denylist | `pctx scan --public` adds name/employer denylist (this framework clone) |
+
+Detected categories (always, including instance `pctx scan --path .`):
+
+- API keys/tokens: `sk-` / `sk-proj-` / `sk-svcacct-`, `sk-ant-`, `ghp_` / `gho_` / `ghu_` / `ghr_` / `ghs_`, `github_pat_`, `AKIA`, Slack `xox[baprs]-`, Google `AIza` (35), Groq `gsk_`, Hugging Face `hf_`, xAI `xai-`, JWTs (`eyJ…`)
+- AWS secret access key in assignment context (`aws_secret_access_key=…`)
+- `password` / `passwd` / `pwd` / `secret` / `SECRET_KEY` / `api_key` assignments (JSON, escaped JSON, env names like `MYSQL_ROOT_PASSWORD`). Skips YAML/JSON literals, placeholders, `$NAME`/`${NAME}`/`$(cmd)`, shell `PWD=`, env lookups, type names, and a short schema-word list. Ordinary English after those keys is a finding — rephrase.
+- URL userinfo passwords (the substring after the first colon following `://` and before `@`)
+- Private keys (`BEGIN`/`END` PEM/PGP blocks, including JSON-escaped newlines)
+- High-entropy values assigned to secret-like keys
+- OTP / verification-code phrases (up to three short fillers including `for`/`login`/`is`) followed by 4–8 digits
+- Luhn-valid card numbers; PAN; labeled Aadhaar (fillers like `number`/`No.`/`is`)
+- Phones including `+91` (not 10-digit runs inside UUIDs or hex tokens ≥16 chars that contain a–f)
+- Emails except `example.com` / `example.org` / `example.net`, `@2x.png`-style assets, and `git@host` / `user@host:path` SSH remotes
+- Instance `privacy.deny_patterns_extra` from `context.yaml`
+
+**Limits:** unknown token formats are not detected. Regex cannot recognise
+free-text personal names, street addresses, or confidential prose. A sentence
+that looks like `password` plus a colon plus words is a finding — rephrase.
+Pre-commit only runs after `pre-commit install` and can be skipped with
+`--no-verify`; CI on push/PR is the always-on gate. The privacy-review skill is
+an additional, **non-authoritative** aid. Review inbox proposals before apply.
+Details: [docs/privacy.md](docs/privacy.md).
+
+## Quickstart
+
+```bash
+# from a clone of this repository:
+pipx install .
+# or: pip install -e ".[dev]"
+
+pctx init --path ~/.portable-context
+# edit profile/working-style.md, then:
+pctx compile --path ~/.portable-context
+pctx install --path ~/.portable-context --harness cursor --dry-run
+pctx scan --public   # this public repo; omit --public on a private instance
+pip install 'portable-context[mcp]'
+pctx mcp --path ~/.portable-context   # stdio MCP; see docs/mcp.md
+```
+
+Try the synthetic example (no account, no keys):
+
+```bash
+pctx compile --path examples/jordan-vale
+pctx install --path examples/jordan-vale --harness claude-code --harness cursor --dry-run
+pctx inbox apply --path examples/jordan-vale --all   # demo only; copy the tree first
+```
+
+`pctx install` needs Node `^22.22.2` and [rulesync](https://github.com/dyoshikawa/rulesync)
+(`npx rulesync@53` is enough). `--dry-run` still lists the files it would write
+if rulesync is missing.
+
+## Two layers
+
+| Layer | Where | What |
+| --- | --- | --- |
+| Framework (this repo) | public | schema, `pctx`, skills, scanners |
+| Instance | **private** git repo | your markdown concepts, `CORE.md`, inbox |
+
+Do not fork this repo and fill `examples/` with real data. Run `pctx init`.
+
+## Commands
+
+| Command | LLM? | What it does |
+| --- | --- | --- |
+| `pctx init` | no | Copy `templates/instance` |
+| `pctx pull` | no | Clone/fetch, compile, install |
+| `pctx compile` | no | `CORE.md` + ChatGPT paste file + `.rulesync/` staging |
+| `pctx install` | no | Call **rulesync** to write user-scope harness files |
+| `pctx scan` | no | Regex + entropy + denylist |
+| `pctx inbox apply` | no | Merge a proposal after schema + secret scan |
+| `pctx distill` | **BYOK** | Transcript → inbox proposals |
+| `pctx mcp` | no | stdio MCP (`portable-context[mcp]`) |
+
+See [docs/schema.md](docs/schema.md), [docs/harnesses.md](docs/harnesses.md),
+[docs/inbox.md](docs/inbox.md), [docs/privacy.md](docs/privacy.md),
+[docs/byok.md](docs/byok.md), [docs/fork.md](docs/fork.md),
+[docs/mcp.md](docs/mcp.md).
+
+## Concept files
+
+Markdown + YAML frontmatter. Compatible with [Basic Memory](https://github.com/basicmachines-co/basic-memory)
+entity conventions so a BM MCP server can index an instance **as files**
+(no AGPL code in this repo):
+
+```yaml
+---
+type: preference
+id: pref.working-style
+title: Working style
+permalink: pref-working-style
+tags: [working-style]
+---
+```
+
+Optional body sections: `## Observations` (`- [category] fact`) and
+`## Relations` (`- member_of [[Other Title]]`).
+
+## Prior art and what we reuse
+
+- **[basic-memory](https://github.com/basicmachines-co/basic-memory)** (AGPL-3.0) — markdown wiki + MCP. **Interop only** (frontmatter `title`/`type`/`permalink`/`tags`, observations, relations). We do not vendor or copy AGPL code. `pctx mcp` is our stdio server; you can alternatively point Basic Memory’s MCP at the same instance.
+- **[Obelyth/cortex](https://github.com/Obelyth/cortex)** (AGPL-3.0; public, not private) — graph memory + MCP. **Not used.** Same AGPL rule; overlapping problem, different store.
+- **[aviskaar/open-context](https://github.com/aviskaar/open-context)** (MIT) — chat-history import and preference extraction. **Noted for a future `pctx distill` path; not in MVP.**
+- **[Mem0 MCP](https://docs.mem0.ai/platform/mcp)** (hosted) — OpenMemory OSS was wound down in 2026; hosted MCP remains at `mcp.mem0.ai`. **Not a dependency.** Local git markdown + BYOK instead.
+- **[intellectronica/ruler](https://github.com/intellectronica/ruler)** (MIT) — one source → many harness rule files. **Not chosen:** skills/hooks/MCP coverage and release cadence are weaker than rulesync for this CLI.
+- **[dyoshikawa/rulesync](https://github.com/dyoshikawa/rulesync)** (MIT) — **chosen.** `pctx compile` writes `.rulesync/` from `CORE.md` + skills + enqueue hooks; `pctx install` is a thin wrapper around `rulesync generate --global`. We do not write per-harness adapters.
+
+## Layout
+
+```
+schema/            JSON Schema v0
+src/portable_context/   pctx CLI
+templates/         instance skeleton
+skills/            four Agent Skills (SKILL.md)
+scanners/          public denylist (synthetic committed terms)
+prompts/           distill prompt (swap models, not code)
+examples/jordan-vale/   synthetic instance
+docs/
+```

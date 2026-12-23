@@ -1,0 +1,13 @@
+CORE.md
+render/
+.rulesync/
+rulesync.jsonc
+.DS_Store
+.env
+.env.*
+*.pyc
+__pycache__/
+*.pctx-backup-*
+inbox/raw/*
+!inbox/raw/.gitkeep
+inbox/applied/

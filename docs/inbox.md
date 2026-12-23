@@ -1,0 +1,40 @@
+# Inbox
+
+Harnesses never commit to `main`. They write **one proposal per file** under
+`inbox/`. `pctx inbox apply` is the merge gate (schema + privacy scan).
+
+## Filename
+
+`YYYY-MM-DDTHHMM-<harness>.md` (UTC). Extra suffix if the slot is taken.
+
+## Frontmatter
+
+Required: `type`, `action` (`add` \| `update` \| `supersede`).
+
+Also set: `harness`, `session_id`, concept fields (`id`, `title`, …), `generated`,
+`verified`.
+
+Body: the concept body that will be stored.
+
+## Apply rules
+
+1. Same `id` + `add`/`update` → merge into the existing file; `sources[]` append-only.
+   Overlay only fields the proposal actually set. `created_at`, `generated`,
+   `verified`, `privacy`, and `core` are preserved unless present (`pctx inbox
+   propose --core` / `--no-core`; omitted leaves `core` unchanged).
+2. `supersede` → write the new file, set old `status: superseded`, move old file to `archive/`. Never delete.
+3. Privacy scan hits → refuse.
+4. `status: draft` is promoted to `active` on the written concept (apply is the human review step). The inbox file itself keeps `draft`.
+5. Applied proposals move to `inbox/applied/`.
+
+## Commands
+
+```bash
+pctx inbox propose --type preference --id pref.example --title "…" --harness cursor
+pctx inbox list --path ~/.portable-context
+pctx inbox apply inbox/2026-12-20T1400-cursor.md
+pctx inbox apply --all
+```
+
+Stop / SessionEnd hooks only **enqueue** JSON to `inbox/raw/` (fast). Extraction
+is the write-back skill or a later `pctx distill`.

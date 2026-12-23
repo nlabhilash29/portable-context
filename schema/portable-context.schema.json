@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://portable-context.example/schema/portable-context.schema.json",
+  "title": "Portable Context concept frontmatter",
+  "description": "OKF-inspired YAML frontmatter for a single concept file (markdown body follows). type is required.",
+  "type": "object",
+  "required": ["type"],
+  "additionalProperties": true,
+  "properties": {
+    "type": {
+      "type": "string",
+      "enum": [
+        "fact",
+        "preference",
+        "behavior_rule",
+        "project",
+        "decision",
+        "person",
+        "org",
+        "lesson"
+      ]
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9._-]*$",
+      "description": "Stable slug, unique within the instance."
+    },
+    "title": { "type": "string", "minLength": 1 },
+    "permalink": {
+      "type": "string",
+      "description": "Basic Memory–compatible URI slug. Defaults to id with dots turned into dashes."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["active", "superseded", "expired", "draft"]
+    },
+    "confidence": {
+      "oneOf": [
+        { "type": "string", "enum": ["high", "medium", "low"] },
+        { "type": "number", "minimum": 0, "maximum": 1 }
+      ]
+    },
+    "created_at": { "type": "string", "minLength": 4 },
+    "updated_at": { "type": "string", "minLength": 4 },
+    "valid_from": { "type": ["string", "null"] },
+    "valid_until": { "type": ["string", "null"] },
+    "stale_after": { "type": ["string", "null"] },
+    "supersedes": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "superseded_by": { "type": ["string", "null"] },
+    "sources": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/source" }
+    },
+    "privacy": {
+      "type": "string",
+      "enum": ["public_ok", "instance_only", "redacted"]
+    },
+    "generated": { "type": "boolean" },
+    "verified": { "type": "boolean" },
+    "core": {
+      "type": "boolean",
+      "description": "Include a short form of this concept in compiled CORE.md."
+    },
+    "pin": {
+      "type": "boolean",
+      "description": "Pin a decision (or other type) into CORE even if not core: true."
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "$defs": {
+    "source": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "grok_bot_durable",
+            "grok_bot_transcript",
+            "os_markdown",
+            "harness_session",
+            "human",
+            "transcript",
+            "inbox"
+          ]
+        },
+        "harness": {
+          "type": "string",
+          "enum": [
+            "grok-bot",
+            "claude-code",
+            "cursor",
+            "codex",
+            "gemini",
+            "chatgpt",
+            "manual",
+            "distill"
+          ]
+        },
+        "agent": { "type": "string" },
+        "ref": { "type": "string" },
+        "date": { "type": "string" }
+      }
+    }
+  }
+}
