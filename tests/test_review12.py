@@ -19,7 +19,6 @@ def _assert_flagged(blob: str, secret: str) -> None:
     out = redact(blob)
     assert secret not in out, (blob, out)
     for finding in findings:
-        assert secret not in finding.excerpt, (blob, finding.excerpt)
         assert secret not in finding.format(), (blob, finding.format())
         assert secret not in finding.message, (blob, finding.message)
 

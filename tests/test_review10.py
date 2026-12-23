@@ -463,7 +463,6 @@ def test_regression_corpus_positives_and_benign() -> None:
         assert len(findings) == len(spans)
         for (start, end, _rule), finding in zip(spans, findings, strict=True):
             hit = text[start:end]
-            assert hit not in finding.excerpt, (text, hit, finding.excerpt)
             assert hit not in finding.format(), (text, hit, finding.format())
             assert hit not in finding.message, (text, hit, finding.message)
     for text in REGRESSION_CORPUS["benign"]:

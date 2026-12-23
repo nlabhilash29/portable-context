@@ -303,7 +303,7 @@ _SEQ_ITEM_RE = re.compile(r"^([ \t]*)-[ \t]+(\S.*)$")
 _DASH_ONLY_RE = re.compile(r"^([ \t]*)-[ \t]*$")
 _FENCE_OPEN_RE = re.compile(r"^([ \t]*)([`~]{3,})")
 _ASSIGN_TAIL_RE = re.compile(
-    r"^(?:[\"']?[A-Za-z_][A-Za-z0-9_]*[\"']?)\s*[:=]"
+    r"^(?:\"[A-Za-z0-9_.-]+\"|'[A-Za-z0-9_.-]+'|[A-Za-z_][A-Za-z0-9_]*)\s*[:=]"
 )
 _MAPPING_CHILD_RE = re.compile(r"[A-Za-z_][\w-]*[ \t]*:")
 _BLOCK_INDICATOR_RE = re.compile(r"^[|>][-+]?$")
@@ -465,7 +465,6 @@ class Finding:
     rule: str
     message: str
     line: int | None = None
-    excerpt: str = ""
 
     def format(self) -> str:
         loc = f"{self.path}:{self.line}" if self.line else str(self.path)
@@ -791,14 +790,17 @@ def _is_skipped_password_value(
 
 
 _LEFTOVER_WINDOW = 256
+_LEFTOVER_PUNCT = frozenset(".,;|")
+_SOFT_PASSWORD_SKIP = frozenset({"placeholder", "literal", "schema"})
 
 
 def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
-    """Next token after a password value, if the line is not closed.
+    """Leftover after a skipped value plus ``.``, ``,``, ``;`` or ``|``.
 
-    ``.`` ``|`` ``;`` close only when the remainder is whitespace or a final
-    table pipe. A comma closes only when what follows is another assignment.
-    Scans a bounded window so a long line of repeated keys stays linear.
+    Secret only when it is one token that ends the line (whitespace, a
+    closing quote, or a table pipe after it) and is not a placeholder or
+    YAML/JSON literal. Multi-word prose is clean. After a comma, ``}``/``]``
+    close only when the rest is more of those delimiters and whitespace.
     """
     n = len(text)
     nl = text.find("\n", value_end)
@@ -808,59 +810,75 @@ def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
     i = value_end
     while i < line_end and text[i] in " \t":
         i += 1
-    while i < line_end and text[i] in ")]}'\"":
+    while i < line_end and text[i] in ")]'\"":
         i += 1
         while i < line_end and text[i] in " \t":
             i += 1
-    if i >= line_end:
-        return None
+    if i >= line_end or text[i] == "#":
+        glued = value_end
+        while glued > 0 and text[glued - 1] in " \t":
+            glued -= 1
+        if glued > 0 and text[glued - 1] in ".|;":
+            i = glued - 1
+        else:
+            return None
+    elif text[i] not in _LEFTOVER_PUNCT:
+        glued = value_end
+        while glued > 0 and text[glued - 1] in " \t":
+            glued -= 1
+        if glued > 0 and text[glued - 1] in ".|;":
+            i = glued - 1
+        else:
+            return None
+    punct = text[i]
+    i += 1
+    while i < line_end and text[i] in " \t":
+        i += 1
     window_end = min(line_end, i + _LEFTOVER_WINDOW)
-
-    def _span_from(idx: int) -> tuple[int, int] | None:
-        tok = re.match(r"[^\s,;()]+", text[idx:window_end])
-        if tok is None:
+    if punct == ",":
+        k = i
+        while k < line_end and text[k] in " \t}]":
+            k += 1
+        if k >= line_end or text[k] == "#":
             return None
-        raw = tok.group(0)
-        trimmed = _trim_trailing_delims(raw)
-        if not re.search(r"[0-9A-Za-z]", trimmed):
+        if k != i:
+            i = k
+        elif _ASSIGN_TAIL_RE.match(text[i:window_end]):
             return None
-        return idx, idx + len(trimmed)
-
-    ch = text[i]
-    if ch in ".|;":
+        window_end = min(line_end, i + _LEFTOVER_WINDOW)
+    elif i >= line_end or text[i] == "#":
+        return None
+    if i < window_end and text[i] == "|":
         i += 1
         while i < window_end and text[i] in " \t":
             i += 1
-        if i >= window_end:
+        if i >= window_end or text[i] == "#":
             return None
-        if text[i] == "|":
-            i += 1
-            while i < window_end and text[i] in " \t":
-                i += 1
-            if i >= window_end:
-                return None
-            return _span_from(i)
-        return _span_from(i)
-    if ch == ",":
-        i += 1
-        while i < window_end and text[i] in " \t":
-            i += 1
-        if i >= window_end:
-            return None
-        if _ASSIGN_TAIL_RE.match(text[i:window_end]):
-            return None
-        return _span_from(i)
-    if ch == "|":
-        i += 1
-        while i < window_end and text[i] in " \t":
-            i += 1
-        if i >= window_end:
-            return None
-        return _span_from(i)
-    return _span_from(i)
-
-
-_SOFT_PASSWORD_SKIP = frozenset({"placeholder", "literal", "schema"})
+    tok = re.match(r"[^\s,;()]+", text[i:window_end])
+    if tok is None:
+        return None
+    raw = tok.group(0)
+    trimmed = _trim_trailing_delims(raw)
+    j = i + len(trimmed)
+    while j < line_end and text[j] in " \t'\"|":
+        j += 1
+    if j < line_end:
+        return None
+    inner = _strip_markup(trimmed.strip().strip("'\""))
+    core = inner.rstrip(" \t|;.")
+    if (
+        not inner
+        or _is_placeholder_secret(trimmed)
+        or _is_placeholder_secret(inner)
+        or inner.lower() in YAML_JSON_LITERALS
+        or core.lower() in YAML_JSON_LITERALS
+        or inner.lower() in SCHEMA_WORDS
+        or core.lower() in SCHEMA_WORDS
+        or inner in {"[]", "{}"}
+        or not re.search(r"[0-9A-Za-z]", inner)
+    ):
+        return None
+    return i, i + len(trimmed)
 
 
 _EXCERPT_CAP = 240
@@ -1001,6 +1019,29 @@ def _password_token(match: re.Match[str], text: str | None = None) -> tuple[str,
     return "", False, end
 
 
+def _more_indented_body(
+    text: str, start: int, min_indent: int
+) -> tuple[str | None, int | None]:
+    """First value and end of lines indented past *min_indent*."""
+    first_val: str | None = None
+    last_end: int | None = None
+    for ls, line, next_pos in _iter_phys_lines(text, start):
+        stripped = line.strip()
+        if not stripped:
+            if last_end is not None:
+                last_end = next_pos
+            continue
+        if stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" \t"))
+        if indent <= min_indent:
+            break
+        if first_val is None:
+            first_val = stripped
+        last_end = ls + len(line.rstrip("\r"))
+    return first_val, last_end
+
+
 def _iter_phys_lines(text: str, start: int):
     pos = start
     n = len(text)
@@ -1026,6 +1067,7 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
         fullkey = match.group("fullkey")
         key_indent = match.group("indent") or ""
         is_eq = match.groupdict().get("eq") is not None
+        continued = text[line_start:match.end()].rstrip().endswith("\\")
         sep = "=" if is_eq else ":"
         block = match.groupdict().get("block")
         body_at = match.end()
@@ -1034,19 +1076,7 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
         if body_at < len(text) and text[body_at] == "\n":
             body_at += 1
         if block:
-            last_end: int | None = None
-            first_val: str | None = None
-            for _ls, line, next_pos in _iter_phys_lines(text, body_at):
-                stripped = line.strip()
-                if not stripped:
-                    last_end = next_pos
-                    continue
-                indent = len(line) - len(line.lstrip(" \t"))
-                if indent <= len(key_indent):
-                    break
-                if first_val is None:
-                    first_val = stripped
-                last_end = next_pos
+            first_val, last_end = _more_indented_body(text, body_at, len(key_indent))
             if last_end is None or first_val is None:
                 continue
             if _is_skipped_password_value(
@@ -1083,6 +1113,15 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
                 seq_indent, raw_val = seq.group(1), seq.group(2).strip()
                 if len(seq_indent) < len(key_indent):
                     break
+                if _BLOCK_INDICATOR_RE.fullmatch(raw_val):
+                    first_val, last_end = _more_indented_body(
+                        text, next_pos, len(seq_indent)
+                    )
+                    if first_val and last_end and not _is_skipped_password_value(
+                        first_val, fullkey=fullkey, quoted=False, sep=sep
+                    ):
+                        spans.append((match.start(), last_end, "password_assignment"))
+                    break
                 if _is_skipped_password_value(
                     raw_val, fullkey=fullkey, quoted=False, sep=sep
                 ):
@@ -1092,12 +1131,33 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
             dash = _DASH_ONLY_RE.match(line)
             if dash:
                 dash_indent = dash.group(1)
-                for ls2, line2, _next2 in _iter_phys_lines(text, next_pos):
+                for ls2, line2, next2 in _iter_phys_lines(text, next_pos):
                     st2 = line2.strip()
                     if not st2 or st2.startswith("#"):
                         continue
                     ind2 = len(line2) - len(line2.lstrip(" \t"))
                     if ind2 <= len(dash_indent):
+                        break
+                    if _DASH_ONLY_RE.match(line2):
+                        continue
+                    nested = _SEQ_ITEM_RE.match(line2)
+                    if nested and _BLOCK_INDICATOR_RE.fullmatch(nested.group(2).strip()):
+                        first_val, last_end = _more_indented_body(
+                            text, next2, ind2
+                        )
+                        if first_val and last_end and not _is_skipped_password_value(
+                            first_val, fullkey=fullkey, quoted=False, sep=sep
+                        ):
+                            spans.append((match.start(), last_end, "password_assignment"))
+                        break
+                    if _BLOCK_INDICATOR_RE.fullmatch(st2):
+                        first_val, last_end = _more_indented_body(
+                            text, next2, ind2
+                        )
+                        if first_val and last_end and not _is_skipped_password_value(
+                            first_val, fullkey=fullkey, quoted=False, sep=sep
+                        ):
+                            spans.append((match.start(), last_end, "password_assignment"))
                         break
                     if _is_skipped_password_value(
                         st2, fullkey=fullkey, quoted=False, sep=sep
@@ -1110,7 +1170,7 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
                 break
             lead = len(line) - len(line.lstrip(" \t"))
             rest = line.lstrip(" \t")
-            if is_eq:
+            if is_eq or continued:
                 if _is_skipped_password_value(
                     stripped, fullkey=fullkey, quoted=False, sep=sep
                 ):
@@ -1192,8 +1252,6 @@ def _collect_spans(
                 if leftover is not None and kind in _SOFT_PASSWORD_SKIP:
                     add(leftover[0], leftover[1], "password_assignment")
                 continue
-            if leftover is not None:
-                end = leftover[1]
             add(match.start(), end, "password_assignment")
         for match in PASSWORD_FLAG_RE.finditer(piece):
             token = match.group("uval")
@@ -1355,7 +1413,6 @@ def findings_from_text(
                 rule=rule,
                 message=f"{rule} match: {excerpt}",
                 line=line,
-                excerpt=excerpt,
             )
         )
     return findings
