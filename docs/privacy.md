@@ -81,9 +81,18 @@ Always (tree scan, `redact()`, `scan_proposal_text()`):
   name segments: `DB_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `DJANGO_SECRET_KEY`,
   `SECRET_KEY`, `PGPASSWORD`, `client_secret`). JSON objects that quote the
   key and the value (including backslash-escaped quotes) and quoted multi-word
-  values are included. YAML block scalars (`|` / `>` / `|-` / `>-`) redact the
+  values are included.   YAML block scalars (`|` / `>` / `|-` / `>-`) redact the
   indented block; same-indent dash sequences under a password key, and
-  comment-only skipped continuation lines, are included. URL userinfo (the
+  comment-only skipped continuation lines, are included.
+  After a password assignment, if any **credential-like** token appears later
+  on the same physical line (including after `#`), the rest of that line is
+  redacted from the end of a skipped/benign value — or from the start of the
+  value when the value itself is credential-like — through end of line.
+  Comments, closers, quotes, and punctuation do not hide leftover secrets.
+  Over-redacting trailing keys on that line is an accepted tradeoff. The rest
+  stays clean when it has only closers, Unicode whitespace, benign words,
+  short numbers, non-credential `key=` / `key:` pairs, or `$VAR` / `${VAR}`
+  refs. URL userinfo (the
   password between the colon after `://` and the `@`, including an empty
   username) is redacted.
   A JSON-escaped `\n` / `\r` / `\t` is a token boundary for prefix, OTP,

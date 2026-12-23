@@ -341,16 +341,16 @@ def _positive() -> list[str]:
         "pass" + "word: null, } " + _LEAK + " rotated",
         "pass" + "word: null, " + "482" + "913" + " rotated",
         # review 17
-        "pass" + "word: null, " + "hunter" + "2 |",
-        "| pass" + "word | null | " + "hunter" + "2 |",
-        "pass" + "word: null | " + "sword" + "fish |",
-        "pass" + "word: null, " + "hunter" + "2 # rotated",
-        "pass" + "word: null, " + "hunter" + "2 )",
-        "pass" + "word: null, " + "hunter" + '2 "',
-        "pass" + "word: required, " + "hunter" + "2 |",
-        "api_" + "key: null, " + "hunter" + "2 |",
-        "pass" + "word: n/a, " + "hunter" + "2 |",
-        "pass" + "word: TBD, " + "hunter" + "2 |",
+        "pass" + "word: null, " + _LEAK + " |",
+        "| pass" + "word | null | " + _LEAK + " |",
+        "pass" + "word: null | " + _LEAK + " |",
+        "pass" + "word: null, " + _LEAK + " # rotated",
+        "pass" + "word: null, " + _LEAK + " )",
+        "pass" + "word: null, " + _LEAK + ' "',
+        "pass" + "word: required, " + _LEAK + " |",
+        "api_" + "key: null, " + _LEAK + " |",
+        "pass" + "word: n/a, " + _LEAK + " |",
+        "pass" + "word: TBD, " + _LEAK + " |",
         "pass" + "word: TBD, " + _LEAK + ": rotated",
         "pass" + "word: n/a, " + _LEAK + ":",
         "pass" + "word: ?, " + _LEAK + "= rotated",
@@ -411,6 +411,13 @@ def _positive() -> list[str]:
         "pass" + "word: ${PW} " + _LEAK + " " + _LEAK2,
         "pass" + "word: changeme " + _LEAK,
         "pass" + "word: example " + _LEAK + " " + _LEAK2,
+        # review 21
+        "pass" + "word: " + _LEAK + "}, " + _LEAK2,
+        "pass" + "word: changeme], " + _LEAK,
+        "pass" + "word: $PW ." + "Tr0u" + "b4dor3x \"" + _LEAK2 + '"',
+        "pass" + "word: TBD # " + _LEAK,
+        "pass" + 'word: "TBD", ' + _LEAK + "1",
+        "client_" + "sec" + "ret: change" + "me.",
     ]
 
 
@@ -541,6 +548,13 @@ def _benign() -> list[str]:
         "pass" + "word: null } timeout=30",
         "pass" + "word: null }30",
         "pass" + "word: null # see docs",
+        # review 21
+        "pass" + "word: null, ${HOME}",
+        "pass" + "word: null # TODO",
+        "pass" + "word: TBD timeout = 30",
+        "pass" + "word: null timeout: 30",
+        "pass" + "word: null; timeout = 30",
+        "pass" + "word: ***, timeout = 30",
     ]
 
 

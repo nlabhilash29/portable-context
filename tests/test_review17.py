@@ -18,22 +18,20 @@ def _assert_flagged(blob: str, secret: str) -> None:
 
 
 def test_single_leftover_with_spaced_closer() -> None:
-    h = "hunter" + "2"
-    sw = "sword" + "fish"
+    leak = "Zq7" + "mKp2x"
     for blob in (
-        "pass" + "word: null, " + h + " |",
-        "| pass" + "word | null | " + h + " |",
-        "pass" + "word: null | " + sw + " |",
-        "pass" + "word: null, " + h + " # rotated",
-        "pass" + "word: null, " + h + " )",
-        "pass" + "word: null, " + h + ' "',
-        "pass" + "word: required, " + h + " |",
-        "api_" + "key: null, " + h + " |",
-        "pass" + "word: n/a, " + h + " |",
-        "pass" + "word: TBD, " + h + " |",
+        "pass" + "word: null, " + leak + " |",
+        "| pass" + "word | null | " + leak + " |",
+        "pass" + "word: null | " + leak + " |",
+        "pass" + "word: null, " + leak + " # rotated",
+        "pass" + "word: null, " + leak + " )",
+        "pass" + "word: null, " + leak + ' "',
+        "pass" + "word: required, " + leak + " |",
+        "api_" + "key: null, " + leak + " |",
+        "pass" + "word: n/a, " + leak + " |",
+        "pass" + "word: TBD, " + leak + " |",
     ):
-        val = h if h in blob else sw
-        _assert_flagged(blob, val)
+        _assert_flagged(blob, leak)
 
 
 def test_placeholder_ish_punctuated_rest_and_markup_colon() -> None:

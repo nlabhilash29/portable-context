@@ -792,14 +792,8 @@ def _is_skipped_password_value(
     return _password_skip_kind(value, fullkey=fullkey, quoted=quoted, sep=sep) is not None
 
 
-_LEFTOVER_WINDOW = 256
-_LEFTOVER_PUNCT = frozenset(".,;|")
-_SOFT_PASSWORD_SKIP = frozenset({"placeholder", "literal", "schema", "block"})
-_LEAD_CLOSERS = ")]}'\""
-_COMMA_CLOSE_CHARS = ")}]"
-_EOL_TRAIL_CHARS = "'\"|,;)]}"
-_TOKEN_DELIMS = ",;()'\"|#}"
-_LEAD_TOKEN_PUNCT = ")}]."
+_TOKEN_STOP = ",;()'\"|#}"
+_BETWEEN_TOKENS = ",;()'\"|#)}]."
 
 
 def _skip_ws(text: str, idx: int, end: int) -> int:
@@ -809,46 +803,33 @@ def _skip_ws(text: str, idx: int, end: int) -> int:
     return idx
 
 
-def _is_token_delim(ch: str) -> bool:
-    return ch.isspace() or ch in _TOKEN_DELIMS
+def _phys_line_end(text: str, pos: int) -> int:
+    nl = text.find("\n", pos)
+    end = len(text) if nl == -1 else nl
+    if end > 0 and text[end - 1] == "\r":
+        end -= 1
+    return end
 
 
 def _is_token_stop(ch: str) -> bool:
-    """Quotes and ``}`` are token boundaries so ``}Zq7mKp2x`` splits.
-
-    ``]`` is not a boundary: it would split ``[REDACTED:…]``. Leading ``]``
-    is stripped in ``_split_lead_punct`` instead.
-    """
-    return ch.isspace() or ch in ",;()'\"#|}"
+    """Quotes and ``}`` are boundaries. ``]`` is not: it would split REDACTED."""
+    return ch.isspace() or ch in _TOKEN_STOP
 
 
-def _glued_punct_index(text: str, value_end: int) -> int | None:
-    glued = value_end
-    while glued > 0 and text[glued - 1].isspace():
-        glued -= 1
-    if glued > 0 and text[glued - 1] in ".|;":
-        return glued - 1
-    return None
-
-
-def _rest_is_line_end(text: str, idx: int, line_end: int) -> bool:
-    """True when only closers, whitespace, or a ``#`` comment remain."""
-    while idx < line_end and (text[idx].isspace() or text[idx] in _EOL_TRAIL_CHARS):
-        idx += 1
-    return idx >= line_end or text[idx] == "#"
-
-
-def _chunk_is_single_leftover_token(chunk: str) -> bool:
-    """True when leftover is one token plus trail closers or a ``#`` comment."""
-    s = chunk.strip()
-    if not s:
-        return False
-    hash_at = s.find("#")
-    if hash_at != -1:
-        s = s[:hash_at].rstrip()
-    while s and (s[-1].isspace() or s[-1] in _EOL_TRAIL_CHARS):
-        s = s[:-1].rstrip()
-    return bool(s) and not any(c.isspace() for c in s)
+def _strip_leftover_token(raw: str) -> str:
+    """Strip quotes, closers, punctuation, and ``$`` / ``{}`` wrappers."""
+    s = raw.strip().strip("'\"").strip(")}].").strip("'\"")
+    if s.startswith("${") and s.endswith("}"):
+        s = s[2:-1]
+    elif s.startswith("${"):
+        s = s[2:]
+    elif s.startswith("$(") and s.endswith(")"):
+        s = s[2:-1]
+    elif s.startswith("$("):
+        s = s[2:]
+    elif s.startswith("$"):
+        s = s[1:]
+    return s.strip("{}")
 
 
 def _token_might_be_credential_like(token: str) -> bool:
@@ -884,83 +865,6 @@ def _token_might_be_credential_like(token: str) -> bool:
     )
 
 
-def _remainder_may_contain_cred(text: str) -> bool:
-    for tok in re.findall(r"[^\s,;()'\"|#}]+", text):
-        _, body = _split_lead_punct(tok)
-        if _token_might_be_credential_like(body or tok):
-            return True
-    return False
-
-
-def _split_lead_punct(raw: str) -> tuple[int, str]:
-    """Strip leading ``)}].`` so the credential-like check sees the secret."""
-    i = 0
-    n = len(raw)
-    while i < n and raw[i] in _LEAD_TOKEN_PUNCT:
-        i += 1
-    return i, raw[i:]
-
-
-def _next_line_token(text: str, pos: int, end: int) -> tuple[int, str] | None:
-    """Next leftover token. Quotes and Unicode whitespace are boundaries."""
-    while pos < end and _is_token_delim(text[pos]):
-        if text[pos] == "#":
-            return None
-        pos += 1
-    if pos >= end:
-        return None
-    j = pos
-    while j < end and not _is_token_stop(text[j]):
-        j += 1
-    if j == pos:
-        return None
-    return pos, text[pos:j]
-
-
-def _consume_comma_assign_tails(
-    text: str, pos: int, line_end: int, window_end: int
-) -> tuple[int, bool] | None:
-    """Skip commas, ``)} ]``, and non-credential ``key=`` tails.
-
-    Returns ``(index, skipped_assign_tail)``, or None if the rest is closed.
-    """
-    i = _skip_ws(text, pos, line_end)
-    while i < line_end and (text[i].isspace() or text[i] in _COMMA_CLOSE_CHARS):
-        i += 1
-    if i >= line_end or text[i] == "#":
-        return None
-    skipped_tail = False
-    while i < line_end:
-        if text[i] == "#":
-            return None
-        if text[i] == ",":
-            i += 1
-            i = _skip_ws(text, i, line_end)
-            k = i
-            while k < line_end and (
-                text[k].isspace() or text[k] in _COMMA_CLOSE_CHARS
-            ):
-                k += 1
-            if k >= line_end or text[k] == "#":
-                return None
-            if k != i:
-                i = k
-                continue
-        win = min(line_end, max(window_end, i + _LEFTOVER_WINDOW))
-        tail = _ASSIGN_TAIL_RE.match(text[i:win])
-        if tail is None:
-            break
-        key_part = tail.group(0).rstrip(" \t:=").strip().strip("'\"")
-        if _token_might_be_credential_like(key_part):
-            break
-        skipped_tail = True
-        i += tail.end()
-        i = _skip_ws(text, i, line_end)
-        if i >= line_end or text[i] == "#":
-            return None
-    return i, skipped_tail
-
-
 def _word_is_credential_like(token: str) -> bool:
     """Len >= 8 with a letter and a digit, len >= 10 mixed case, or 6–8 digits."""
     if not _token_might_be_credential_like(token):
@@ -983,26 +887,6 @@ def _word_is_credential_like(token: str) -> bool:
     if len(inner) >= 10 and re.search(r"[A-Z]", inner) and re.search(r"[a-z]", inner):
         return True
     return False
-
-
-def _word_is_leftover_skip(token: str) -> bool:
-    inner = _strip_markup(token.strip().strip("'\""))
-    core = inner.rstrip(" \t|;.")
-    return (
-        not inner
-        or _is_placeholder_secret(token)
-        or _is_placeholder_secret(inner)
-        or inner.lower() in YAML_JSON_LITERALS
-        or core.lower() in YAML_JSON_LITERALS
-        or inner.lower() in SCHEMA_WORDS
-        or core.lower() in SCHEMA_WORDS
-        or inner in {"[]", "{}"}
-        or not re.search(r"[0-9A-Za-z]", inner)
-    )
-
-
-_REST_SCAN_KINDS = frozenset({"placeholder", "literal", "schema", "var"})
-_DUMMY_PASSWORD_VALUES = frozenset({"changeme", "example"})
 
 
 def _is_bare_placeholder_ish(token: str) -> bool:
@@ -1028,235 +912,52 @@ def _looks_like_continued_value(stripped: str) -> bool:
     return any(_word_is_credential_like(part) for part in parts)
 
 
-def _flag_leftover_tokens(
-    text: str,
-    pos: int,
-    line_end: int,
-    window_end: int,
-    *,
-    single_eol: bool,
-) -> tuple[int, int] | None:
-    chunk = text[pos:window_end]
-    if not _remainder_may_contain_cred(chunk):
-        if not single_eol or not _chunk_is_single_leftover_token(chunk):
-            return None
-    flagged: list[tuple[int, int]] = []
-    tok_count = 0
-    while pos < window_end:
-        nxt = _next_line_token(text, pos, window_end)
-        if nxt is None:
-            break
-        start, raw = nxt
-        lead, body = _split_lead_punct(raw)
-        trimmed = _trim_trailing_delims(body)
-        tok_count += 1
-        secret_at = start + lead
-        if trimmed and not _word_is_leftover_skip(trimmed):
-            if _word_is_credential_like(trimmed) or (
-                single_eol
-                and tok_count == 1
-                and _rest_is_line_end(text, secret_at + len(trimmed), line_end)
-            ):
-                flagged.append((secret_at, secret_at + len(trimmed)))
-        pos = start + len(raw)
-    if not flagged:
-        return None
-    if tok_count == 1 and flagged:
-        return flagged[0]
-    cred = [span for span in flagged if _word_is_credential_like(text[span[0] : span[1]])]
-    if cred:
-        return cred[0][0], cred[-1][1]
-    return None
+def _line_cred_starts(text: str, line_start: int, line_end: int) -> list[int]:
+    """Starts of credential-like tokens on one physical line. One pass.
 
-
-def _unpunctuated_rest_start(text: str, value_end: int) -> int | None:
-    """Index of space-separated rest, or None when leftover punct owns the line."""
-    if _glued_punct_index(text, value_end) is not None:
-        return None
-    n = len(text)
-    nl = text.find("\n", value_end)
-    line_end = n if nl == -1 else nl
-    if line_end > value_end and text[line_end - 1] == "\r":
-        line_end -= 1
-    i = _skip_ws(text, value_end, line_end)
-    while i < line_end and text[i] in _LEAD_CLOSERS:
-        i += 1
-        i = _skip_ws(text, i, line_end)
-    if i >= line_end or text[i] == "#" or text[i] in _LEFTOVER_PUNCT:
-        return None
-    return i
-
-
-def _cred_spans_on_line(text: str, line_start: int, line_end: int) -> list[tuple[int, int]]:
-    """Credential-like leftover tokens on one physical line. Computed once."""
+    Callers must cache by line-start offset in this piece, never ``id(line)``
+    or ``len(line)``: those collide across files and miss secrets.
+    """
     if line_end > line_start and text[line_end - 1] == "\r":
         line_end -= 1
-    spans: list[tuple[int, int]] = []
+    starts: list[int] = []
     pos = line_start
     while pos < line_end:
-        nxt = _next_line_token(text, pos, line_end)
-        if nxt is None:
+        pos = _skip_ws(text, pos, line_end)
+        if pos >= line_end:
             break
-        start, raw = nxt
-        lead, body = _split_lead_punct(raw)
-        trimmed = _trim_trailing_delims(body)
-        if trimmed and not _word_is_leftover_skip(trimmed) and _word_is_credential_like(
-            trimmed
+        tail = _ASSIGN_TAIL_RE.match(text[pos:line_end])
+        if tail is not None:
+            key_part = tail.group(0).rstrip(" \t:=").strip().strip("'\"")
+            if not _token_might_be_credential_like(key_part):
+                pos += tail.end()
+                continue
+        ch = text[pos]
+        if ch in _BETWEEN_TOKENS:
+            pos += 1
+            continue
+        j = pos
+        while j < line_end and not _is_token_stop(text[j]):
+            j += 1
+        if j == pos:
+            pos += 1
+            continue
+        raw_tok = text[pos:j]
+        # Own placeholders are mixed-case; they are not leftover secrets.
+        if _is_placeholder_secret(raw_tok) or _REDACTED_PLACEHOLDER_RE.fullmatch(
+            raw_tok.strip().rstrip(".,;")
         ):
-            secret_at = start + lead
-            spans.append((secret_at, secret_at + len(trimmed)))
-        pos = start + len(raw)
-    return spans
+            pos = j
+            continue
+        stripped = _strip_leftover_token(raw_tok)
+        if stripped and _word_is_credential_like(stripped):
+            starts.append(pos)
+        pos = j
+    return starts
 
 
-def _cred_range_after(
-    spans: list[tuple[int, int]], pos: int, window_end: int
-) -> tuple[int, int] | None:
-    """First cred start through last cred end among spans in ``[pos, window_end)``."""
-    i = bisect.bisect_left(spans, (pos, -1))
-    n = len(spans)
-    first: int | None = None
-    last: int | None = None
-    while i < n and spans[i][0] < window_end:
-        start, stop = spans[i]
-        if start >= pos:
-            if first is None:
-                first = start
-            last = stop
-        i += 1
-    if first is None or last is None:
-        return None
-    return first, last
-
-
-def _leftover_hit(
-    text: str,
-    pos: int,
-    line_end: int,
-    window_end: int,
-    *,
-    single_eol: bool,
-    cred_spans: list[tuple[int, int]] | None,
-) -> tuple[int, int] | None:
-    started_at_closer = pos < line_end and text[pos] in _COMMA_CLOSE_CHARS
-    consumed = _consume_comma_assign_tails(text, pos, line_end, window_end)
-    if consumed is None:
-        return None
-    pos, skipped_tail = consumed
-    window_end = min(line_end, max(window_end, pos + _LEFTOVER_WINDOW))
-    effective_eol = single_eol and not skipped_tail
-    if cred_spans is not None:
-        hit = _cred_range_after(cred_spans, pos, window_end)
-        if hit is not None:
-            return hit
-        if not effective_eol:
-            return None
-        if started_at_closer:
-            nxt = _next_line_token(text, pos, window_end)
-            if nxt is not None:
-                _, raw = nxt
-                _, body = _split_lead_punct(raw)
-                trimmed = _trim_trailing_delims(body)
-                if trimmed.isdigit() and not _word_is_credential_like(trimmed):
-                    return None
-    return _flag_leftover_tokens(
-        text, pos, line_end, window_end, single_eol=effective_eol
-    )
-
-
-def _leftover_span(
-    text: str,
-    value_end: int,
-    cred_spans: list[tuple[int, int]] | None = None,
-    *,
-    quoted: bool = False,
-    skip_kind: str | None = None,
-) -> tuple[int, int] | None:
-    """Leftover after a value plus ``.``, ``,``, ``;`` or ``|``.
-
-    A single leftover token that ends the line (whitespace, quote, table
-    pipe, ``,``/``;``/``)``/``]``/``}``, or a ``#`` comment) is a secret
-    unless it is a placeholder or YAML/JSON literal. Multi-word leftover
-    flags credential-like tokens (len>=8 with a letter and a digit,
-    len>=10 mixed case, or a 6–8 digit token that is not a 4-digit year).
-    After a comma, ``)``/``}``/``]`` close only when the rest is more of
-    those delimiters and whitespace. After a quoted benign value, ``"``
-    ``'`` ``}`` ``]`` start leftover rather than closing the assignment.
-    """
-    n = len(text)
-    nl = text.find("\n", value_end)
-    line_end = n if nl == -1 else nl
-    if line_end > value_end and text[line_end - 1] == "\r":
-        line_end -= 1
-    i = _skip_ws(text, value_end, line_end)
-    while i < line_end and text[i] == ")":
-        i += 1
-        i = _skip_ws(text, i, line_end)
-    if i < line_end and text[i] in "\"'}]":
-        if quoted or skip_kind in _REST_SCAN_KINDS or skip_kind in _SOFT_PASSWORD_SKIP:
-            window_end = min(line_end, i + _LEFTOVER_WINDOW)
-            return _leftover_hit(
-                text,
-                i,
-                line_end,
-                window_end,
-                single_eol=True,
-                cred_spans=cred_spans,
-            )
-    if i < line_end and text[i] == "#":
-        if quoted or skip_kind in _REST_SCAN_KINDS or skip_kind in _SOFT_PASSWORD_SKIP:
-            window_end = min(line_end, i + 1 + _LEFTOVER_WINDOW)
-            return _leftover_hit(
-                text,
-                i + 1,
-                line_end,
-                window_end,
-                single_eol=True,
-                cred_spans=cred_spans,
-            )
-        return None
-    if i >= line_end or text[i] == "#" or text[i] not in _LEFTOVER_PUNCT:
-        glued = _glued_punct_index(text, value_end)
-        if glued is None:
-            return None
-        i = glued
-    punct = text[i]
-    i += 1
-    i = _skip_ws(text, i, line_end)
-    window_end = min(line_end, i + _LEFTOVER_WINDOW)
-    assign_tail = False
-    if punct == ",":
-        k = i
-        while k < line_end and (text[k].isspace() or text[k] in _COMMA_CLOSE_CHARS):
-            k += 1
-        if k >= line_end or text[k] == "#":
-            return None
-        if k != i:
-            i = k
-        else:
-            tail = _ASSIGN_TAIL_RE.match(text[i:window_end])
-            if tail is not None:
-                key_part = tail.group(0).rstrip(" \t:=").strip().strip("'\"")
-                if not _token_might_be_credential_like(key_part):
-                    assign_tail = True
-                    i += tail.end()
-                    i = _skip_ws(text, i, line_end)
-        window_end = min(line_end, i + _LEFTOVER_WINDOW)
-    elif i >= line_end or text[i] == "#":
-        return None
-    if i < window_end and text[i] == "|":
-        i += 1
-        i = _skip_ws(text, i, window_end)
-        if i >= window_end or text[i] == "#":
-            return None
-    return _leftover_hit(
-        text,
-        i,
-        line_end,
-        window_end,
-        single_eol=not assign_tail,
-        cred_spans=cred_spans,
-    )
+def _has_cred_after(starts: list[int], pos: int) -> bool:
+    return bisect.bisect_left(starts, pos) < len(starts)
 
 
 _EXCERPT_CAP = 240
@@ -1637,15 +1338,14 @@ def _collect_spans(
     def add(start: int, end: int, rule: str) -> None:
         spans.append((origin + start, origin + end, rule))
 
-    cred_cache: dict[int, list[tuple[int, int]]] = {}
+    # Keyed on line-start offset in this piece, never id(line) or len(line).
+    cred_cache: dict[int, list[int]] = {}
 
-    def line_creds(idx: int) -> list[tuple[int, int]]:
+    def line_cred_starts(idx: int) -> list[int]:
         ls = piece.rfind("\n", 0, idx) + 1
         got = cred_cache.get(ls)
         if got is None:
-            nl = piece.find("\n", ls)
-            le = len(piece) if nl == -1 else nl
-            got = _cred_spans_on_line(piece, ls, le)
+            got = _line_cred_starts(piece, ls, _phys_line_end(piece, ls))
             cred_cache[ls] = got
         return got
 
@@ -1686,55 +1386,19 @@ def _collect_spans(
             kind = _password_skip_kind(
                 token, fullkey=fullkey, quoted=quoted, sep=sep
             )
-            creds = line_creds(end)
-            leftover = _leftover_span(
-                piece, end, creds, quoted=quoted, skip_kind=kind
-            )
-            if token == "\\" and leftover is None:
+            line_end = _phys_line_end(piece, end)
+            has_rest_cred = _has_cred_after(line_cred_starts(end), end)
+            if token == "\\" and not has_rest_cred:
                 continue
             if "\n" in raw or "\\n" in raw:
                 if token == "-" or _MAPPING_CHILD_RE.match(token):
                     continue
-            rest = None
-            if leftover is None:
-                ish = _is_bare_placeholder_ish(token)
-                rest_at = _unpunctuated_rest_start(piece, end)
-                if rest_at is None and ish:
-                    rest_at = end
-                dummy = token.strip().strip("'\"").rstrip(".").lower()
-                if rest_at is not None and (
-                    kind in _REST_SCAN_KINDS
-                    or ish
-                    or dummy in _DUMMY_PASSWORD_VALUES
-                ):
-                    nl = piece.find("\n", rest_at)
-                    line_end = len(piece) if nl == -1 else nl
-                    if line_end > rest_at and piece[line_end - 1] == "\r":
-                        line_end -= 1
-                    window_end = min(line_end, rest_at + _LEFTOVER_WINDOW)
-                    consumed = _consume_comma_assign_tails(
-                        piece, rest_at, line_end, window_end
-                    )
-                    if consumed is None:
-                        rest = None
-                    else:
-                        scan_at, _skipped = consumed
-                        window_end = min(line_end, scan_at + _LEFTOVER_WINDOW)
-                        rest = _cred_range_after(creds, scan_at, window_end)
             if kind is not None:
-                if leftover is not None and kind in _SOFT_PASSWORD_SKIP:
-                    add(leftover[0], leftover[1], "password_assignment")
-                elif leftover is not None and kind in _REST_SCAN_KINDS:
-                    opener = piece[end : leftover[0]]
-                    if any(ch in opener for ch in "\"'}]"):
-                        add(leftover[0], leftover[1], "password_assignment")
-                elif rest is not None and kind in _REST_SCAN_KINDS:
-                    add(rest[0], rest[1], "password_assignment")
+                if has_rest_cred:
+                    add(end, line_end, "password_assignment")
                 continue
-            if leftover is not None:
-                end = leftover[1]
-            elif rest is not None:
-                end = rest[1]
+            if has_rest_cred:
+                end = line_end
             add(match.start(), end, "password_assignment")
         for match in PASSWORD_FLAG_RE.finditer(piece):
             token = match.group("uval")
