@@ -437,6 +437,14 @@ def _positive() -> list[str]:
         "mysql_" + 'pass: "TBD" ' + "987" + "6543",
         "DB_" + "PASS=" + "Tr0u" + "b4dor3x " + _LEAK,
         "user-" + "pass: *** \\" + "987" + "6543",
+        # review 23
+        "pass" + "word: , " + _LEAK,
+        "pass" + "word: ; " + _LEAK,
+        "pass" + "word:)" + _LEAK,
+        "pass" + "word: (" + _LEAK + ")",
+        "pass" + "word:" + "\u00a0" + _LEAK,
+        "access_" + "token: " + "\u00a0" + _LEAK,
+        "pass" + "word:" + "\u2003" + _LEAK,
     ]
 
 
@@ -577,6 +585,15 @@ def _benign() -> list[str]:
         # review 22
         "cmd --" + "password null",
         "cmd --" + "password $PW --verbose",
+        # review 23
+        "cmd --" + "password null --timeout=30",
+        "cmd --" + "password null --port=5432",
+        "cmd --" + "password null --retries=3",
+        "cmd --" + "password $PGPASS --host=db1",
+        "curl --" + "password null --max-time=30",
+        "psql --" + "password null --dbname=app2",
+        "cmd --" + "password null --output=out1.txt",
+        "pass" + "word: null @timeout=30",
     ]
 
 

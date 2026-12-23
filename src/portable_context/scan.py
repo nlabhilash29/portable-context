@@ -57,8 +57,14 @@ _NAME_SEGS = r"(?:[A-Za-z0-9]+[_-]){0,6}[A-Za-z0-9]{0,16}"
 _ASSIGN_SEP_CORE = (
     r"is:|: is|=>|:=|==|[:=]|[ \t]-[ \t]|(?<![A-Za-z])is(?![A-Za-z])"
 )
+# Unicode spaces except CR/LF (same idea as str.isspace on one physical line).
+_HSPACE = r"[^\S\r\n]"
 # At most two newlines (real or JSON-escaped) around a separator.
-_SEP_GAP = r"(?:[ \t]{0,8}(?:\r\n|\n|\r|\\n)[ \t]{0,8}){0,2}[ \t]{0,10}"
+_SEP_GAP = (
+    r"(?:" + _HSPACE + r"{0,8}(?:\r\n|\n|\r|\\n)" + _HSPACE + r"{0,8}){0,2}"
+    + _HSPACE
+    + r"{0,10}"
+)
 _ASSIGN_KEY = (
     r"password|passwd|pwd|"
     r"(?<=[_-])pass(?![A-Za-z])|"
@@ -131,7 +137,8 @@ def _labeled_prefix(key_alt: str, extra_sep: str = "") -> str:
             _SEP_GAP,
             r")",
             _MK,
-            r"[ \t]{0,10}",
+            _HSPACE,
+            r"{0,10}",
         ]
     )
 
@@ -267,8 +274,11 @@ PASSWORD_ASSIGN_RE = re.compile(
     + r")(?P<qval>(?:\\.|[^\n\\])*?)(?P=vq)"
     + r"|"
     + _MK
-    + r"[ \t]{0,10}(?P<uval>"
+    + _HSPACE
+    + r"{0,10}(?P<uval>"
+    + r"(?:"
     + _UVAL
+    + r"|[,;()]+)"
     + r")"
     + _MK
     + r")"
@@ -764,6 +774,8 @@ def _password_skip_kind(
     core = inner.rstrip(" \t|;.")
     if _is_placeholder_secret(value):
         return "placeholder"
+    if inner[:1] in ",;()":
+        return "placeholder"
     if _is_bare_placeholder_ish(value) or inner.lower() in _BARE_PLACEHOLDER_ISH:
         return "placeholder"
     if (
@@ -911,6 +923,38 @@ def _token_might_be_credential_like(token: str) -> bool:
     return False
 
 
+def _dash_option_value(token: str) -> str | None:
+    """Value of ``--name`` / ``--name=value`` / ``@name=value``, or None.
+
+    ``-9876543`` is a glued leftover, not a CLI option.
+    """
+    s = token.strip().strip("'\"")
+    if s.startswith("-"):
+        body = s.lstrip("-")
+        if not body or body[0].isdigit():
+            return None
+        if "=" in body:
+            return body.split("=", 1)[1]
+        return ""
+    if s.startswith("@") and "=" in s[1:]:
+        key, _, val = s[1:].partition("=")
+        if key and key[0].isalpha():
+            return val
+    return None
+
+
+def _option_value_is_leftover_cred(val: str) -> bool:
+    """CLI option values: filenames like ``out1.txt`` stay clean."""
+    stripped = _strip_leftover_token(val)
+    if not stripped:
+        return False
+    if "." in stripped:
+        return any(
+            part and _word_is_credential_like(part) for part in stripped.split(".")
+        )
+    return _word_is_credential_like(stripped)
+
+
 def _word_is_credential_like(token: str) -> bool:
     """Len >= 8 with a letter and a digit, len >= 10 mixed case, or 6–8 digits.
 
@@ -1004,6 +1048,12 @@ def _line_cred_starts(text: str, line_start: int, line_end: int) -> list[int]:
         if _is_placeholder_secret(raw_tok) or _REDACTED_PLACEHOLDER_RE.fullmatch(
             raw_tok.strip().rstrip(".,;")
         ):
+            pos = j
+            continue
+        opt_val = _dash_option_value(raw_tok)
+        if opt_val is not None:
+            if opt_val and _option_value_is_leftover_cred(opt_val):
+                starts.append(pos)
             pos = j
             continue
         stripped = _strip_leftover_token(raw_tok)
@@ -1408,25 +1458,25 @@ def _collect_spans(
     # Keyed on line-start offset in this piece, never id(line) or len(line).
     cred_cache: dict[int, list[int]] = {}
 
-    def line_cred_starts(idx: int) -> tuple[list[int], int]:
-        """Piece-relative cred starts and physical line_end.
+    def first_cred_and_line_end(piece_idx: int) -> tuple[int | None, int]:
+        """First leftover cred after *piece_idx* and piece-relative line_end.
 
-        When the piece is a window of an oversized line, *phys_cred_starts*
-        / *phys_line_end* are offsets in that whole line; map them back so a
-        leftover past the window still extends redaction to the real EOL.
+        Windowed calls bisect the precomputed physical-line starts in place;
+        they do not rebuild a mapped list per password match.
         """
         if phys_cred_starts is not None and phys_line_end is not None:
-            return (
-                [s - phys_off for s in phys_cred_starts],
-                phys_line_end - phys_off,
-            )
-        ls = piece.rfind("\n", 0, idx) + 1
-        le = _phys_line_end(piece, idx)
+            found = _first_cred_after(phys_cred_starts, piece_idx + phys_off)
+            line_end = phys_line_end - phys_off
+            if found is None:
+                return None, line_end
+            return found - phys_off, line_end
+        ls = piece.rfind("\n", 0, piece_idx) + 1
+        le = _phys_line_end(piece, piece_idx)
         got = cred_cache.get(ls)
         if got is None:
             got = _line_cred_starts(piece, ls, le)
             cred_cache[ls] = got
-        return got, le
+        return _first_cred_after(got, piece_idx), le
 
     if run_single:
         for rule, pattern in SECRET_PATTERNS:
@@ -1465,8 +1515,7 @@ def _collect_spans(
             kind = _password_skip_kind(
                 token, fullkey=fullkey, quoted=quoted, sep=sep
             )
-            starts, line_end = line_cred_starts(end)
-            first_rest = _first_cred_after(starts, end)
+            first_rest, line_end = first_cred_and_line_end(end)
             has_rest_cred = first_rest is not None
             if token == "\\" and not has_rest_cred:
                 continue
@@ -1488,8 +1537,7 @@ def _collect_spans(
             kind = _password_skip_kind(
                 trimmed, fullkey="password", quoted=False
             )
-            starts, line_end = line_cred_starts(flag_end)
-            first_rest = _first_cred_after(starts, flag_end)
+            first_rest, line_end = first_cred_and_line_end(flag_end)
             if kind is not None:
                 if first_rest is not None:
                     add(first_rest, line_end, "password_assignment")
