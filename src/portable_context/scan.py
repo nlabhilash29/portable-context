@@ -302,8 +302,14 @@ PASSWORD_KEY_LINE_RE = re.compile(
 _SEQ_ITEM_RE = re.compile(r"^([ \t]*)-[ \t]+(\S.*)$")
 _DASH_ONLY_RE = re.compile(r"^([ \t]*)-[ \t]*$")
 _FENCE_OPEN_RE = re.compile(r"^([ \t]*)([`~]{3,})")
+# No ^: match(text, pos, endpos) already anchors at pos. Slicing the rest of a
+# 200 KB line here would be quadratic.
 _ASSIGN_TAIL_RE = re.compile(
-    r"^(?:\"[A-Za-z0-9_.-]+\"|'[A-Za-z0-9_.-]+'|[A-Za-z_][A-Za-z0-9_]*)\s*[:=]"
+    r"(?:\"[A-Za-z0-9_.-]+\"|'[A-Za-z0-9_.-]+'|[A-Za-z_][A-Za-z0-9_]*)\s*[:=]"
+)
+# Cheap gate before a full-line leftover pass on oversized lines.
+_PASSWORD_LINE_HINT = re.compile(
+    r"(?i)password|passwd|secret|token|pwd|api[ _-]?key|access[ _-]?key"
 )
 _MAPPING_CHILD_RE = re.compile(r"[A-Za-z_][\w-]*[ \t]*:")
 _BLOCK_INDICATOR_RE = re.compile(r"^[|>][-+]?$")
@@ -981,11 +987,11 @@ def _line_cred_starts(text: str, line_start: int, line_end: int) -> list[int]:
         pos = _skip_ws(text, pos, line_end)
         if pos >= line_end:
             break
-        tail = _ASSIGN_TAIL_RE.match(text[pos:line_end])
+        tail = _ASSIGN_TAIL_RE.match(text, pos, line_end)
         if tail is not None:
             key_part = tail.group(0).rstrip(" \t:=").strip().strip("'\"")
             if not _token_might_be_credential_like(key_part):
-                pos += tail.end()
+                pos = tail.end()
                 continue
         ch = text[pos]
         if ch in _BETWEEN_TOKENS:
@@ -1590,7 +1596,11 @@ def _sensitive_one(
         # Leftover cred starts and line_end use the whole physical line even
         # when single-line rules are windowed.
         phys_end = _phys_line_end(line, 0)
-        phys_creds = _line_cred_starts(line, 0, phys_end)
+        phys_creds = (
+            _line_cred_starts(line, 0, phys_end)
+            if _PASSWORD_LINE_HINT.search(line) is not None
+            else []
+        )
         for local, chunk in _iter_line_windows(line):
             spans.extend(
                 _collect_spans(
