@@ -10,8 +10,6 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from portable_context.paths import user_config_dir
-
 PROVIDER_ENV = {
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
@@ -55,23 +53,6 @@ class ProviderConfig:
     env_var: str
 
 
-def _load_user_providers() -> dict[str, Any]:
-    path = user_config_dir() / "providers.yaml"
-    if not path.is_file():
-        return {}
-    import yaml
-
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    if not isinstance(data, dict):
-        return {}
-    blob = json.dumps(data).lower()
-    if "api_key" in blob or "secret" in blob:
-        raise SystemExit(
-            f"{path} must not contain keys or secrets; put keys in environment variables."
-        )
-    return data
-
-
 def resolve_provider(
     *,
     provider: str | None = None,
@@ -81,13 +62,11 @@ def resolve_provider(
 ) -> ProviderConfig:
     instance_config = instance_config or {}
     providers_cfg = instance_config.get("providers") or {}
-    user_cfg = _load_user_providers()
 
     name = (
         provider
         or os.environ.get("PCTX_PROVIDER")
         or providers_cfg.get("default")
-        or user_cfg.get("default")
         or "anthropic"
     )
     name = str(name).strip().lower().replace("-", "_")
@@ -98,7 +77,7 @@ def resolve_provider(
             f"Unknown provider {name!r}. Choose: {', '.join(sorted(PROVIDER_ENV))}."
         )
 
-    block = providers_cfg.get(name) or user_cfg.get(name) or {}
+    block = providers_cfg.get(name) or {}
     env_var = PROVIDER_ENV[name]
     api_key = os.environ.get(env_var)
     if name == "gemini" and not api_key:

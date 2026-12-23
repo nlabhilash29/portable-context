@@ -32,19 +32,32 @@ def _run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, check=False, capture_output=True, text=True, **kwargs)
 
 
-def _github_auth_args(token: str | None) -> list[str]:
-    """In-memory Basic auth. Never writes the token into .git/config."""
+def _is_github_url(url: str) -> bool:
+    lowered = url.lower()
+    return "github.com" in lowered
+
+
+def _github_auth_args(token: str | None, *, url: str | None = None) -> list[str]:
+    """In-memory Basic auth, scoped to github.com. Never writes the token into .git/config."""
     if not token:
         return []
+    if url is not None and not _is_github_url(url):
+        return []
     blob = base64.b64encode(f"x-access-token:{token}".encode("ascii")).decode("ascii")
-    return ["-c", f"http.extraHeader=Authorization: Basic {blob}"]
+    return ["-c", f"http.https://github.com/.extraHeader=Authorization: Basic {blob}"]
 
 
-def _git(dest: Path | None, args: list[str], *, token: str | None = None) -> subprocess.CompletedProcess[str]:
+def _git(
+    dest: Path | None,
+    args: list[str],
+    *,
+    token: str | None = None,
+    url: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     cmd: list[str] = ["git"]
     if dest is not None:
         cmd.extend(["-C", str(dest)])
-    cmd.extend(_github_auth_args(token))
+    cmd.extend(_github_auth_args(token, url=url))
     cmd.extend(args)
     return _run(cmd)
 
@@ -80,7 +93,8 @@ def clone_or_fetch(repo: str, dest: Path) -> None:
 
     https = repo if repo.startswith("git@") or repo.startswith("http") else f"https://github.com/{repo}.git"
 
-    result = _git(None, ["clone", https, str(dest)], token=token if https.startswith("https://") else None)
+    clone_token = token if https.startswith("https://") and _is_github_url(https) else None
+    result = _git(None, ["clone", https, str(dest)], token=clone_token, url=https)
     if result.returncode == 0:
         return
 

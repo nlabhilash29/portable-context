@@ -15,15 +15,21 @@ You have a **git-backed context layer**. It is not this chat's vendor memory. Pr
 
 ## Where the files are
 
-Resolve the instance root in this order:
+The **instance** (markdown concepts + compiled `CORE.md`) is a git checkout, resolved in this order:
 
-1. `$PCTX_HOME`
+1. `$PCTX_HOME` / `$PCTX_PATH`
 2. `~/.portable-context`
-3. `~/.claude/portable-context/` (compiled Core only)
-4. `~/.agents/portable-context/` (compiled Core only)
-5. A checkout that contains `context.yaml`
+3. A checkout that contains `context.yaml`
 
-Always-on slice: `CORE.md` (also copied next to harness files).
+`pctx install` does **not** copy Core into a `portable-context` directory under
+`~/.claude` or `~/.agents`. It writes user-scope harness files via rulesync:
+
+- Claude Code: `~/.claude/CLAUDE.md`, `~/.claude/skills/portable-context*/SKILL.md`, `~/.claude/settings.json`
+- Cursor / Grok Build: `~/.agents/skills/`, `~/.cursor/skills/`, `~/.grok/skills/`, `~/.grok/AGENTS.md`, plus `~/.cursor/hooks.json` and `~/.grok/hooks/rulesync.json`
+
+Always-on slice: instance `CORE.md` (also inlined into `CLAUDE.md` / `AGENTS.md`).
+
+Privacy rules: see [docs/privacy.md](../../docs/privacy.md).
 
 ## How to load
 

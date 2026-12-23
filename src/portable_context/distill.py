@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from portable_context.concept import load_context_yaml
-from portable_context.inbox import propose
+from portable_context.inbox import _find_by_id, propose
 from portable_context.paths import data_path
 from portable_context.providers import chat, resolve_provider
-from portable_context.scan import load_extra_patterns, redact
+from portable_context.scan import load_extra_patterns, redact, redact_data
 from portable_context.schema import validate_frontmatter
 
 JSON_FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.I)
@@ -85,39 +85,42 @@ def distill_path(
     written: list[Path] = []
     for path in files:
         text = redact(path.read_text(encoding="utf-8"), extra=extra)
+        safe_name = redact(path.name, extra=extra)
         messages = [
             {"role": "system", "content": prompt},
             {
                 "role": "user",
-                "content": f"Transcript file: {path.name}\n\n{text}",
+                "content": f"Transcript file: {safe_name}\n\n{text}",
             },
         ]
-        raw = redact(chat(pcfg, messages, json_mode=True), extra=extra)
+        raw = chat(pcfg, messages, json_mode=True)
         data = extract_json(raw)
-        items = _as_items(data)
+        items = redact_data(_as_items(data), extra=extra)
         for item in items:
             body = str(item.get("body") or "").strip()
             title = str(item.get("title") or "Untitled")
             ident = str(item.get("id") or f"distill.{_slug(title)}")
+            existing = _find_by_id(instance_root, ident)
             meta = {
                 "type": item.get("type") or "lesson",
                 "id": ident,
                 "title": title,
                 "confidence": item.get("confidence") or "medium",
-                "privacy": item.get("privacy_guess") or item.get("privacy") or "instance_only",
-                "generated": True,
-                "verified": False,
-                "status": "draft",
                 "source_span": item.get("source_span") or "",
                 "privacy_guess": item.get("privacy_guess") or "",
                 "sources": [
                     {
                         "kind": "transcript",
                         "harness": "distill",
-                        "ref": str(path.name),
+                        "ref": str(safe_name),
                     }
                 ],
             }
+            if existing is None:
+                meta["privacy"] = item.get("privacy_guess") or item.get("privacy") or "instance_only"
+                meta["generated"] = True
+                meta["verified"] = False
+                meta["status"] = "draft"
             if "core" in item:
                 meta["core"] = bool(item.get("core"))
             errs = validate_frontmatter({**meta, "action": "add", "harness": "distill"}, inbox=True)
@@ -131,7 +134,7 @@ def distill_path(
                     meta=meta,
                     body=body or title,
                     harness="distill",
-                    session_id=path.name,
+                    session_id=safe_name,
                     action="add",
                 )
             )

@@ -14,7 +14,7 @@ from portable_context.concept import (
     destination_for,
 )
 from portable_context.rulesync_wrap import permalink_from_id
-from portable_context.scan import load_extra_patterns, redact, scan_proposal_text
+from portable_context.scan import load_extra_patterns, redact, redact_data, scan_proposal_text
 from portable_context.schema import validate_frontmatter
 
 CONCEPT_FIELDS = {
@@ -72,7 +72,10 @@ def propose(
         "session_id": session_id or "",
         **meta,
     }
-    if action != "update":
+    ident = str(payload.get("id") or "")
+    existing = _find_by_id(instance_root, ident) if ident else None
+    creating_new = existing is None and action != "update"
+    if creating_new:
         if "status" not in payload:
             payload["status"] = "draft" if action != "add" else "active"
         if "generated" not in payload:
@@ -87,10 +90,10 @@ def propose(
         payload["updated_at"] = now.date().isoformat()
     if not payload.get("permalink") and payload.get("id"):
         payload["permalink"] = permalink_from_id(str(payload["id"]))
-    dest.write_text(
-        redact(dump_frontmatter(payload, body), extra=load_extra_patterns(instance_root)),
-        encoding="utf-8",
-    )
+    extra = load_extra_patterns(instance_root)
+    payload = redact_data(payload, extra=extra)
+    body = redact(body or "", extra=extra)
+    dest.write_text(dump_frontmatter(payload, body), encoding="utf-8")
     return dest
 
 

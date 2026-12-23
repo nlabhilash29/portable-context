@@ -13,6 +13,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install Portable Context CLI
-        run: pip install portable-context
+        # Not on PyPI. `pctx init` replaces @<ref> with the installed framework
+        # version (tag v0.1.0 is created at merge).
+        run: pip install "portable-context @ git+https://github.com/nlabhilash29/portable-context@<ref>"
       - name: Scan secrets
         run: pctx scan --path .

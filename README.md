@@ -38,33 +38,33 @@ Detected categories (always, including instance `pctx scan --path .`):
 - URL userinfo passwords (the substring after the first colon following `://` and before `@`)
 - Private keys (`BEGIN`/`END` PEM/PGP blocks, including JSON-escaped newlines)
 - High-entropy values assigned to secret-like keys
-- OTP / verification-code phrases (up to three short fillers including `for`/`login`/`is`) followed by 4–8 digits
+- OTP / verification-code phrases (up to three short fillers including `for`/`login`/`is`/`code`/`sent`/`received`) followed by 4–8 digits; markdown emphasis/backticks around the key or digits are still findings
 - Luhn-valid card numbers; PAN; labeled Aadhaar (fillers like `number`/`No.`/`is`)
 - Phones including `+91` (not 10-digit runs inside UUIDs or hex tokens ≥16 chars that contain a–f)
-- Emails except `example.com` / `example.org` / `example.net`, `@2x.png`-style assets, and `git@host` / `user@host:path` SSH remotes
+- Emails except `example.com` / `example.org` / `example.net`, `@2x.png`-style assets, `git@host` remotes, and `user@host:` paths that contain `/` or start with `~`
 - Instance `privacy.deny_patterns_extra` from `context.yaml`
 
 **Limits:** unknown token formats are not detected. Regex cannot recognise
 free-text personal names, street addresses, or confidential prose. A sentence
 that looks like `password` plus a colon plus words is a finding — rephrase.
 Pre-commit only runs after `pre-commit install` and can be skipped with
-`--no-verify`; CI on push/PR is the always-on gate. The privacy-review skill is
-an additional, **non-authoritative** aid. Review inbox proposals before apply.
-Details: [docs/privacy.md](docs/privacy.md).
+`--no-verify`; CI on push/PR is the always-on gate. Review inbox proposals
+before apply. Details: [docs/privacy.md](docs/privacy.md).
 
 ## Quickstart
 
 ```bash
-# from a clone of this repository:
+# from a clone of this repository (not on PyPI):
 pipx install .
 # or: pip install -e ".[dev]"
+# or from git: pip install "portable-context @ git+https://github.com/nlabhilash29/portable-context@v0.1.0"
 
 pctx init --path ~/.portable-context
 # edit profile/working-style.md, then:
 pctx compile --path ~/.portable-context
 pctx install --path ~/.portable-context --harness cursor --dry-run
 pctx scan --public   # this public repo; omit --public on a private instance
-pip install 'portable-context[mcp]'
+pip install "portable-context[mcp] @ git+https://github.com/nlabhilash29/portable-context@v0.1.0"
 pctx mcp --path ~/.portable-context   # stdio MCP; see docs/mcp.md
 ```
 
@@ -100,7 +100,7 @@ Do not fork this repo and fill `examples/` with real data. Run `pctx init`.
 | `pctx scan` | no | Regex + entropy + denylist |
 | `pctx inbox apply` | no | Merge a proposal after schema + secret scan |
 | `pctx distill` | **BYOK** | Transcript → inbox proposals |
-| `pctx mcp` | no | stdio MCP (`portable-context[mcp]`) |
+| `pctx mcp` | no | stdio MCP (install the `[mcp]` extra from git) |
 
 See [docs/schema.md](docs/schema.md), [docs/harnesses.md](docs/harnesses.md),
 [docs/inbox.md](docs/inbox.md), [docs/privacy.md](docs/privacy.md),
@@ -129,7 +129,7 @@ Optional body sections: `## Observations` (`- [category] fact`) and
 ## Prior art and what we reuse
 
 - **[basic-memory](https://github.com/basicmachines-co/basic-memory)** (AGPL-3.0) — markdown wiki + MCP. **Interop only** (frontmatter `title`/`type`/`permalink`/`tags`, observations, relations). We do not vendor or copy AGPL code. `pctx mcp` is our stdio server; you can alternatively point Basic Memory’s MCP at the same instance.
-- **[Obelyth/cortex](https://github.com/Obelyth/cortex)** (AGPL-3.0; public, not private) — graph memory + MCP. **Not used.** Same AGPL rule; overlapping problem, different store.
+- **[Obelyth/cortex](https://github.com/Obelyth/cortex)** (AGPL-3.0) — graph memory + MCP. **Not used.** Same AGPL rule; overlapping problem, different store.
 - **[aviskaar/open-context](https://github.com/aviskaar/open-context)** (MIT) — chat-history import and preference extraction. **Noted for a future `pctx distill` path; not in MVP.**
 - **[Mem0 MCP](https://docs.mem0.ai/platform/mcp)** (hosted) — OpenMemory OSS was wound down in 2026; hosted MCP remains at `mcp.mem0.ai`. **Not a dependency.** Local git markdown + BYOK instead.
 - **[intellectronica/ruler](https://github.com/intellectronica/ruler)** (MIT) — one source → many harness rule files. **Not chosen:** skills/hooks/MCP coverage and release cadence are weaker than rulesync for this CLI.
@@ -141,7 +141,7 @@ Optional body sections: `## Observations` (`- [category] fact`) and
 schema/            JSON Schema v0
 src/portable_context/   pctx CLI
 templates/         instance skeleton
-skills/            four Agent Skills (SKILL.md)
+skills/            three Agent Skills (SKILL.md)
 scanners/          public denylist (synthetic committed terms)
 prompts/           distill prompt (swap models, not code)
 examples/jordan-vale/   synthetic instance

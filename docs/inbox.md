@@ -31,10 +31,17 @@ Body: the concept body that will be stored.
 
 ```bash
 pctx inbox propose --type preference --id pref.example --title "…" --harness cursor
+pctx inbox propose --action update --type preference --id pref.example --title "…" --body ""
+pctx inbox propose --action supersede --supersedes pref.old --type preference --id pref.new --title "…"
 pctx inbox list --path ~/.portable-context
 pctx inbox apply inbox/2026-12-20T1400-cursor.md
 pctx inbox apply --all
 ```
+
+`--action update` with an empty body keeps the existing concept body. `add`
+or `update` for an id that already exists does not write default
+`created_at` / `generated` / `verified` / `privacy` / `status` into the
+proposal; those defaults apply only when creating a new file.
 
 Stop / SessionEnd hooks only **enqueue** JSON to `inbox/raw/` (fast). Extraction
 is the write-back skill or a later `pctx distill`.

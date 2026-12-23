@@ -3,13 +3,17 @@
 `pctx mcp` is a **stdio** Model Context Protocol server for one instance. It is
 read-only except `propose_update`, which writes `inbox/` only.
 
+Not published on PyPI. Install the CLI (and the MCP extra) from git:
+
 ```bash
-pip install 'portable-context[mcp]'
+pip install "portable-context[mcp] @ git+https://github.com/nlabhilash29/portable-context@v0.1.0"
 pctx mcp --path ~/.portable-context
 # or: PCTX_PATH=~/.portable-context pctx mcp
 ```
 
-Without the extra, the command exits with: `pip install 'portable-context[mcp]'`.
+The `v0.1.0` tag is created at merge; until then use a commit SHA or the
+placeholder `<ref>` the same way instance CI does. Without the extra, the
+command names that git install line.
 
 ## Tools
 

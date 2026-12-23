@@ -41,9 +41,10 @@ pctx pull
 
 `pctx pull` uses `gh` or git auth for **private** repos. For GitHub HTTPS it
 sends `Authorization: Basic` with `x-access-token:<token>` via
-`git -c http.extraHeader=…` on clone **and** on fetch/pull of an existing
-clone. The token is never written to `.git/config` or printed. CI can set
-`PCTX_GITHUB_TOKEN` (contents:read).
+`git -c http.https://github.com/.extraHeader=…` on clone **and** on
+fetch/pull of an existing clone. The header is scoped to github.com; the
+token is never sent to other hosts and never written to `.git/config` or
+printed. CI can set `PCTX_GITHUB_TOKEN` (contents:read).
 
 ## Upgrades
 

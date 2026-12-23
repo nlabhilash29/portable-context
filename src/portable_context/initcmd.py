@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from portable_context.install_spec import REF_PLACEHOLDER, framework_git_ref
 from portable_context.paths import data_path, default_home
 
 
@@ -34,13 +35,18 @@ def init_instance(
     repo: str | None = None,
     private: bool = True,
     force: bool = False,
-    create_remote: bool = False,
 ) -> Path:
     dest = (dest or default_home()).expanduser().resolve()
     if dest.exists() and any(dest.iterdir()) and not force:
         raise SystemExit(f"refusing to init into non-empty directory {dest} (pass --force to overwrite template files)")
     dest.mkdir(parents=True, exist_ok=True)
     _copy_template(dest)
+
+    workflow = dest / ".github" / "workflows" / "privacy.yml"
+    if workflow.is_file():
+        text = workflow.read_text(encoding="utf-8")
+        text = text.replace(f"@{REF_PLACEHOLDER}", f"@{framework_git_ref()}")
+        workflow.write_text(text, encoding="utf-8")
 
     context = dest / "context.yaml"
     if context.is_file() and repo:
@@ -58,9 +64,6 @@ def init_instance(
         url = f"https://github.com/{repo}.git"
         subprocess.run(["git", "remote", "remove", "origin"], cwd=dest, capture_output=True)
         subprocess.run(["git", "remote", "add", "origin", url], cwd=dest, check=False, capture_output=True)
-        if create_remote:
-            extra = ["--private"] if private else ["--public"]
-            subprocess.run(["gh", "repo", "create", repo, *extra, "--source", str(dest), "--remote", "origin"], check=False)
 
     readme = dest / "README.md"
     if readme.is_file() and repo:
@@ -69,5 +72,5 @@ def init_instance(
         readme.write_text(text, encoding="utf-8")
 
     # privacy: this instance is personal. Do not mention that in generated facts.
-    _ = os.environ.get("PCTX_REPO")
+    _ = (private, os.environ.get("PCTX_REPO"))
     return dest

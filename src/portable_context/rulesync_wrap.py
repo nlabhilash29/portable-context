@@ -24,7 +24,6 @@ SKILL_NAMES = (
     "portable-context",
     "portable-context-writeback",
     "portable-context-distill",
-    "portable-context-privacy-review",
 )
 
 # pctx harness id → rulesync --targets

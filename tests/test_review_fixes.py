@@ -524,8 +524,10 @@ def test_simplifications_removed_dead_surface() -> None:
     from inspect import signature
 
     from portable_context.inbox import apply_proposal as apply
+    from portable_context.initcmd import init_instance
 
     assert "skip_scan" not in signature(apply).parameters
+    assert "create_remote" not in signature(init_instance).parameters
     dest = destination_for(
         {"type": "fact", "id": "x.y", "target_path": "evil.md"}, Path("/tmp/inst")
     )
@@ -533,6 +535,11 @@ def test_simplifications_removed_dead_surface() -> None:
     runner = CliRunner()
     result = runner.invoke(main, ["hook", "--help"])
     assert "claude-session-end" not in result.output
+    init_help = runner.invoke(main, ["init", "--help"])
+    assert "--create-remote" not in init_help.output
+    schema_help = runner.invoke(main, ["schema", "--help"])
+    assert schema_help.exit_code != 0
     assert not Path("templates/core").exists() or not any(Path("templates/core").iterdir())
     assert not Path("adapters").exists()
     assert not Path("docs/ALLOWED_CONTACTS").exists()
+    assert not Path("skills/portable-context-privacy-review/SKILL.md").exists()

@@ -14,7 +14,7 @@ from portable_context.concept import (
     load_concepts,
     load_instance,
 )
-from portable_context.inbox import propose
+from portable_context.inbox import _find_by_id, propose
 from portable_context.schema import validate_frontmatter
 
 SEARCH_CAP = 20
@@ -120,7 +120,7 @@ def read_note(instance_root: Path, permalink: str) -> str:
         rel = str(path.relative_to(root)).replace("\\", "/")
         if str(concept.meta.get("permalink") or "") == token or concept.id == token:
             return concept.raw
-        if token in {rel, str(path), path.name}:
+        if token in {rel, str(path)}:
             return concept.raw
 
     candidate = Path(token)
@@ -156,11 +156,12 @@ def propose_update(
         "type": type,
         "id": id,
         "title": title,
-        "status": "draft",
-        "privacy": "instance_only",
-        "generated": True,
-        "verified": False,
     }
+    if _find_by_id(root, id) is None:
+        meta["status"] = "draft"
+        meta["privacy"] = "instance_only"
+        meta["generated"] = True
+        meta["verified"] = False
     errors = validate_frontmatter(meta, inbox=True)
     if errors:
         raise ValueError("inbox schema validation failed:\n" + "\n".join(errors))

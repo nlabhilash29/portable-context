@@ -8,6 +8,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from portable_context.concept import parse_concept
 from portable_context.paths import data_path, framework_root
@@ -45,6 +46,9 @@ SKIP_DIR_NAMES = {
     ".rulesync",
 }
 
+_MK = r"[*_`]{0,6}"
+_OTP_FILLERS = r"is|was|the|a|an|code|for|login|to|your|my|sent|received"
+
 # Secret-shaped patterns. Prefixes in prose without a long token must not trip CI.
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("openai_api_key", re.compile(r"\bsk-(?!ant-)(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b")),
@@ -71,10 +75,23 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "otp_phrase",
         re.compile(
-            r"(?i)\b(?:(?:your|my)\s+)?(?:one[ -]?time (?:password|passcode|code)|"
-            r"onetime (?:password|passcode|code)|otp|"
-            r"verification code|verify(?:ification)? code)"
-            r"(?:[:\s]+(?:is|was|the|a|an|code|for|login|to|your|my)){0,3}[:\s]+\d{4,8}\b"
+            "".join(
+                [
+                    r"(?i)",
+                    _MK,
+                    r"\b(?:(?:your|my)\s+){0,1}(?:one[ -]?time (?:password|passcode|code)|",
+                    r"onetime (?:password|passcode|code)|otp|",
+                    r"verification code|verify(?:ification)? code)",
+                    _MK,
+                    r"(?:[:\s]{1,10}(?:",
+                    _OTP_FILLERS,
+                    r")){0,3}",
+                    r"[:\s]{1,10}",
+                    _MK,
+                    r"[:\s]{0,10}\d{4,8}\b",
+                    _MK,
+                ]
+            )
         ),
     ),
 ]
@@ -82,12 +99,14 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 PAN_RE = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")
 # Labeled Aadhaar with short fillers; unlabeled grouped 4-4-4 is fail-closed.
 AADHAAR_LABELED_RE = re.compile(
-    r"(?i)(?:aadhaar|uidai)(?:[\s.:-]*(?:number|no\.?|is|num|id|#)){0,3}[\s.:-]*"
+    r"(?i)(?:aadhaar|uidai)(?:[\s.:-]{0,10}(?:number|no\.?|is|num|id|#)){0,3}[\s.:-]{0,10}"
     r"(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4}|\d{12})(?!\d)"
 )
 AADHAAR_GROUPED_RE = re.compile(r"(?<!\d)\d{4}[\s-]\d{4}[\s-]\d{4}(?!\d)")
 CARD_RE = re.compile(r"\b(?:\d[ -]*?){13,19}\b")
-EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+EMAIL_RE = re.compile(
+    r"\b[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,63}\b"
+)
 ASSET_AT_RE = re.compile(r"(?i)@\d+x\.(?:png|jpe?g|webp|svg|gif)$")
 # Digit lookarounds only; UUID / hex-run skip is applied after match.
 PHONE_RE = re.compile(
@@ -100,37 +119,88 @@ PHONE_RE = re.compile(
     r"|(?<!\d)[6-9]\d{9}(?!\d)"
     r")"
 )
-_ASSIGN_KEY = (
-    r"password|passwd|pwd|secret_key|api[_-]?key|auth[_-]?token|secret"
-)
+_ASSIGN_KEY = r"password|passwd|pwd|secret_key|api[_-]?key|auth[_-]?token|secret"
 _ASSIGN_QUOT = r'(?:\\"|\\\'|"|\')'
+_NAME_SEGS = r"(?:[A-Za-z0-9]+[_-]){0,6}[A-Za-z0-9]{0,16}"
+_UVAL = r"[^\s,;]+"
 ASSIGNED_SECRET_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9])"
-    + _ASSIGN_QUOT
-    + r"?"
-    + r"(?:[A-Za-z0-9_]{0,80}(?:api[_-]?key|auth[_-]?token|secret_key|secret|password|passwd))"
-    + _ASSIGN_QUOT
-    + r"?"
-    r"\s*[:=]\s*"
-    + _ASSIGN_QUOT
-    + r"?([A-Za-z0-9/+=_\-.]{24,})"
-    + _ASSIGN_QUOT
-    + r"?"
+    "".join(
+        [
+            r"(?i)(?<![A-Za-z0-9])",
+            _ASSIGN_QUOT,
+            r"?",
+            r"(?:",
+            _NAME_SEGS,
+            r"(?:api[_-]?key|auth[_-]?token|secret_key|secret|password|passwd))",
+            _ASSIGN_QUOT,
+            r"?",
+            r"[ \t]{0,10}[:=][ \t]{0,10}",
+            _ASSIGN_QUOT,
+            r"?([A-Za-z0-9/+=_\-.]{24,})",
+            _ASSIGN_QUOT,
+            r"?",
+        ]
+    )
 )
 AWS_SECRET_ASSIGN_RE = re.compile(
-    r"(?i)(?:aws_secret_access_key|secret_access_key)\s*[:=]\s*['\"]?([A-Za-z0-9/+=]{40})"
+    r"(?i)(?:aws_secret_access_key|secret_access_key)[ \t]{0,10}[:=][ \t]{0,10}['\"]?([A-Za-z0-9/+=]{40})"
 )
-# Any number of name segments (MYSQL_ROOT_PASSWORD, PGPASSWORD, client_secret).
-# Optional JSON/escaped quotes around the key and around the value.
+# Optional JSON/escaped quotes and markdown emphasis/backticks around key and value.
 PASSWORD_ASSIGN_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9])"
-    r"(?P<lq>" + _ASSIGN_QUOT + r")?"
-    r"(?P<fullkey>[A-Za-z0-9_]{0,80}(?:" + _ASSIGN_KEY + r"))"
-    r"(?P<rq>" + _ASSIGN_QUOT + r")?"
-    r"(?:"
-    r"[ \t]*[:=][ \t]*(?:\n[ \t]*)?(?P<vq>" + _ASSIGN_QUOT + r")(?P<qval>(?:\\.|[^\n])*?)(?P=vq)"
-    r"|[ \t]*[:=][ \t]*(?P<uval>[^\s,;]+)"
-    r")"
+    "".join(
+        [
+            r"(?i)(?<![A-Za-z0-9])",
+            r"(?P<lq>",
+            _ASSIGN_QUOT,
+            r")?",
+            _MK,
+            r"(?P<fullkey>",
+            _NAME_SEGS,
+            r"(?:",
+            _ASSIGN_KEY,
+            r"))",
+            _MK,
+            r"(?P<rq>",
+            _ASSIGN_QUOT,
+            r")?",
+            r"(?:",
+            r"[ \t]{0,10}[:=][ \t]{0,10}(?:\n[ \t]{0,10})?(?P<vq>",
+            _ASSIGN_QUOT,
+            r")(?P<qval>(?:\\.|[^\n\\])*?)(?P=vq)",
+            r"|[ \t]{0,10}[:=][ \t]{0,10}",
+            _MK,
+            r"[ \t]{0,10}(?P<uval>",
+            _UVAL,
+            r")",
+            _MK,
+            r")",
+        ]
+    )
+)
+# Empty value on the next line. Key must start the line (Python if-colon stays clean).
+PASSWORD_CONTINUE_RE = re.compile(
+    "".join(
+        [
+            r"(?im)^[ \t]{0,10}(?:-[ \t]{0,10})?",
+            r"(?P<lq>",
+            _ASSIGN_QUOT,
+            r")?",
+            _MK,
+            r"(?P<fullkey>",
+            _NAME_SEGS,
+            r"(?:",
+            _ASSIGN_KEY,
+            r"))",
+            _MK,
+            r"(?P<rq>",
+            _ASSIGN_QUOT,
+            r")?",
+            r"(?:",
+            r"[ \t]{0,10}:[ \t]{0,10}\n(?P<yaml_indent>[ \t]+)(?P<yaml_val>(?![A-Za-z_][\w-]*[ \t]*:)[^\s][^\r\n]*)",
+            r"|[ \t]{0,10}=[ \t]{0,10}\n[ \t]{0,10}(?P<eq_val>[^\r\n]+)",
+            r")",
+        ]
+    )
 )
 URL_USERINFO_RE = re.compile(
     r"(?i)\b[a-z][a-z0-9+.-]*://[^:@/\s'\"]+:(?P<pass>[^@/\s'\"]+)@"
@@ -161,14 +231,21 @@ SCHEMA_WORDS = frozenset(
 TYPE_ANNOTATION_RE = re.compile(
     r"(?i)^(?:str|string|bytes|secretstr|optional\[[^\]]+\])$"
 )
+_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+_ENV_ROOT = r"(?:os|process|env|config|settings|self|req|request|cfg|ctx)"
+# Unquoted identifier chains from known roots, or any ident chain followed by (...)/[...].
 ENV_ACCESS_RE = re.compile(
-    r"(?ix)^(?:"
-    r"os\.environ(?:\[|\.get\()|"
-    r"os\.getenv\(|"
-    r"process\.env\.|"
-    r"req\.body\.|"
-    r"config\.[A-Za-z_]"
-    r")"
+    r"^(?:"
+    + _ENV_ROOT
+    + r"(?:\."
+    + _IDENT
+    + r")+(?:[\[(].*)?"
+    r"|"
+    + _IDENT
+    + r"(?:\."
+    + _IDENT
+    + r")+[(\[].*"
+    r")$"
 )
 VAR_REF_RE = re.compile(
     r"^(?:"
@@ -189,6 +266,10 @@ DENYLIST_SKIP_NAMES = {
 }
 
 EXAMPLE_EMAIL_DOMAINS = frozenset({"example.com", "example.net", "example.org"})
+
+LINE_SCAN_LIMIT = 20 * 1024
+LINE_WINDOW = 4096
+LINE_OVERLAP = 1024
 
 
 @dataclass
@@ -270,25 +351,46 @@ def load_denylist() -> list[str]:
 
 
 def load_extra_patterns(root: Path | None) -> list[re.Pattern[str]]:
-    """Load privacy.deny_patterns_extra from an instance context.yaml once."""
+    """Load privacy.deny_patterns_extra from an instance context.yaml once.
+
+    Invalid regex or an unreadable ``context.yaml`` is a hard error (fail closed).
+    YAML strings that contain backslashes should be single-quoted.
+    """
     if root is None:
         return []
     path = Path(root) / "context.yaml"
     if not path.is_file():
         return []
     try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ValueError(f"cannot read {path}: {exc}") from exc
+    try:
         import yaml
 
-        cfg = yaml.safe_load(decode_bytes(path.read_bytes())) or {}
-        patterns: list[re.Pattern[str]] = []
-        for pat in (cfg.get("privacy") or {}).get("deny_patterns_extra") or []:
-            try:
-                patterns.append(re.compile(str(pat)))
-            except re.error:
-                continue
-        return patterns
-    except Exception:
+        cfg = yaml.safe_load(decode_bytes(raw))
+    except Exception as exc:
+        raise ValueError(f"cannot parse {path}: {exc}") from exc
+    if cfg is None:
+        cfg = {}
+    if not isinstance(cfg, dict):
+        raise ValueError(f"{path}: context.yaml must be a mapping")
+    extra = (cfg.get("privacy") or {}).get("deny_patterns_extra")
+    if extra is None:
         return []
+    if not isinstance(extra, list):
+        raise ValueError(f"{path}: privacy.deny_patterns_extra must be a list of regex strings")
+    patterns: list[re.Pattern[str]] = []
+    for i, pat in enumerate(extra):
+        try:
+            patterns.append(re.compile(str(pat)))
+        except re.error as exc:
+            raise ValueError(
+                f"{path}: privacy.deny_patterns_extra[{i}] is not a valid regex "
+                f"({pat!r}): {exc}. Single-quote YAML strings that contain backslashes "
+                r"(for example: deny_patterns_extra: ['\bleak\b'])."
+            ) from exc
+    return patterns
 
 
 def _should_skip_dir(name: str) -> bool:
@@ -418,49 +520,76 @@ def _is_skipped_email(email: str, text: str, end: int) -> bool:
     local, _, _host = lowered.partition("@")
     if local == "git":
         return True
-    if end < len(text) and text[end] == ":" and end + 1 < len(text) and not text[end + 1].isdigit():
-        return True
+    if end < len(text) and text[end] == ":":
+        rest = text[end + 1 :]
+        if rest and rest[0] not in " \t\r\n":
+            i = 0
+            while i < len(rest) and rest[i] not in " \t\r\n":
+                i += 1
+            path = rest[:i]
+            if "/" in path or path.startswith("~"):
+                return True
     return False
+
+
+def _strip_markup(value: str) -> str:
+    v = value.strip()
+    for _ in range(6):
+        if len(v) >= 4 and v[:2] == v[-2:] and v[:2] in {"**", "__"}:
+            v = v[2:-2].strip()
+            continue
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in {"*", "_", "`"}:
+            v = v[1:-1].strip()
+            continue
+        break
+    return v
 
 
 def _is_placeholder_secret(value: str) -> bool:
-    v = value.strip().strip("'\"")
-    if not v:
+    raw = value.strip().strip("'\"")
+    inner = _strip_markup(raw)
+    if not inner:
+        # Markup-only (``**``, ``*``) is not a placeholder; empty is.
+        return not (raw and raw != inner)
+    if inner.startswith("<") and inner.endswith(">"):
         return True
-    if v.startswith("<") and v.endswith(">"):
+    if inner.startswith("${") and inner.endswith("}"):
         return True
-    if v.startswith("${") and v.endswith("}"):
-        return True
-    if set(v) <= {"*", "•", "x", "X"}:
+    if set(inner) <= {"*", "•", "x", "X"}:
         return True
     return False
 
 
-def _is_skipped_password_value(value: str, *, fullkey: str) -> bool:
-    v = value.strip().strip("'\"")
-    if _is_placeholder_secret(v):
+def _is_skipped_password_value(value: str, *, fullkey: str, quoted: bool = False) -> bool:
+    inner = _strip_markup(value.strip().strip("'\""))
+    if _is_placeholder_secret(value):
         return True
-    if v.lower() in YAML_JSON_LITERALS or v in {"[]", "{}", "~"}:
+    if inner.lower() in YAML_JSON_LITERALS or inner in {"[]", "{}", "~"}:
         return True
-    if VAR_REF_RE.fullmatch(v):
+    if VAR_REF_RE.fullmatch(inner):
         return True
     if fullkey == "PWD":
         return True
-    if ENV_ACCESS_RE.match(v):
+    if not quoted and ENV_ACCESS_RE.fullmatch(inner):
         return True
-    if TYPE_ANNOTATION_RE.fullmatch(v):
+    if TYPE_ANNOTATION_RE.fullmatch(inner):
         return True
-    if v.lower() in SCHEMA_WORDS:
+    if inner.lower() in SCHEMA_WORDS:
         return True
     return False
 
 
-def _inside_uuid_or_hex_run(text: str, start: int, end: int) -> bool:
-    for match in UUID_RE.finditer(text):
-        if match.start() <= start and end <= match.end():
-            return True
+def _uuid_hex_spans(text: str) -> list[tuple[int, int]]:
+    spans = [(m.start(), m.end()) for m in UUID_RE.finditer(text)]
     for match in HEX_RUN_RE.finditer(text):
-        if match.start() <= start and end <= match.end() and re.search(r"[A-Fa-f]", match.group(0)):
+        if re.search(r"[A-Fa-f]", match.group(0)):
+            spans.append((match.start(), match.end()))
+    return spans
+
+
+def _inside_spans(spans: list[tuple[int, int]], start: int, end: int) -> bool:
+    for a, b in spans:
+        if a <= start and end <= b:
             return True
     return False
 
@@ -479,57 +608,125 @@ def _collapse_spans(spans: list[tuple[int, int, str]]) -> list[tuple[int, int, s
     return kept
 
 
-def sensitive_spans(
-    text: str, extra: list[re.Pattern[str]] | None = None
+def _trim_trailing_delims(value: str) -> str:
+    """Drop a trailing quote/brace/bracket/comma that is not part of the value."""
+    while value and value[-1] in "\"',":
+        value = value[:-1]
+    if value.endswith("}") and "{" not in value:
+        value = value[:-1]
+    if value.endswith("]") and "[" not in value:
+        value = value[:-1]
+    return value
+
+
+def _password_token(match: re.Match[str]) -> tuple[str, bool, int]:
+    """Return (token, quoted, match_end) with trailing delimiters excluded from the span."""
+    end = match.end()
+    if match.groupdict().get("qval") is not None:
+        return match.group("qval") or "", True, end
+    uval = match.groupdict().get("uval")
+    if uval is not None:
+        trimmed = _trim_trailing_delims(uval)
+        end -= len(uval) - len(trimmed)
+        return trimmed, False, end
+    for name in ("yaml_val", "eq_val"):
+        token = match.groupdict().get(name)
+        if token is not None:
+            return token, False, end
+    return "", False, end
+
+
+def _collect_spans(
+    piece: str,
+    *,
+    extra: list[re.Pattern[str]],
+    uuid_hex: list[tuple[int, int]],
+    origin: int,
 ) -> list[tuple[int, int, str]]:
-    """One rule set for tree scan, redact(), and scan_proposal_text()."""
     spans: list[tuple[int, int, str]] = []
+
+    def add(start: int, end: int, rule: str) -> None:
+        spans.append((origin + start, origin + end, rule))
+
     for rule, pattern in SECRET_PATTERNS:
-        for match in pattern.finditer(text):
-            spans.append((match.start(), match.end(), rule))
-    for match in PAN_RE.finditer(text):
+        for match in pattern.finditer(piece):
+            add(match.start(), match.end(), rule)
+    for match in PAN_RE.finditer(piece):
         if match.group(0)[:4] in PAN_ALLOW:
             continue
-        spans.append((match.start(), match.end(), "pan"))
+        add(match.start(), match.end(), "pan")
     for pattern in (AADHAAR_LABELED_RE, AADHAAR_GROUPED_RE):
-        for match in pattern.finditer(text):
-            if _inside_uuid_or_hex_run(text, match.start(), match.end()):
+        for match in pattern.finditer(piece):
+            if _inside_spans(uuid_hex, origin + match.start(), origin + match.end()):
                 continue
-            spans.append((match.start(), match.end(), "aadhaar"))
-    for match in CARD_RE.finditer(text):
+            add(match.start(), match.end(), "aadhaar")
+    for match in CARD_RE.finditer(piece):
         digits = re.sub(r"\D", "", match.group(0))
         if 13 <= len(digits) <= 19 and luhn_ok(digits):
-            spans.append((match.start(), match.end(), "card"))
-    for match in AWS_SECRET_ASSIGN_RE.finditer(text):
-        spans.append((match.start(), match.end(), "aws_secret_access_key"))
-    for match in ASSIGNED_SECRET_RE.finditer(text):
+            add(match.start(), match.end(), "card")
+    for match in AWS_SECRET_ASSIGN_RE.finditer(piece):
+        add(match.start(), match.end(), "aws_secret_access_key")
+    for match in ASSIGNED_SECRET_RE.finditer(piece):
         token = match.group(1)
         if _is_placeholder_secret(token):
             continue
         if _shannon(token) >= 4.0 and len(token) >= 24:
-            spans.append((match.start(), match.end(), "high_entropy_secret"))
-    for match in PASSWORD_ASSIGN_RE.finditer(text):
-        token = match.group("qval")
-        if token is None:
-            token = match.group("uval") or ""
-        fullkey = match.group("fullkey")
-        if _is_skipped_password_value(token, fullkey=fullkey):
-            continue
-        spans.append((match.start(), match.end(), "password_assignment"))
-    for match in URL_USERINFO_RE.finditer(text):
-        spans.append((match.start("pass"), match.end("pass"), "url_userinfo"))
-    for match in EMAIL_RE.finditer(text):
+            add(match.start(), match.end(), "high_entropy_secret")
+    for pattern in (PASSWORD_ASSIGN_RE, PASSWORD_CONTINUE_RE):
+        for match in pattern.finditer(piece):
+            token, quoted, end = _password_token(match)
+            fullkey = match.group("fullkey")
+            if _is_skipped_password_value(token, fullkey=fullkey, quoted=quoted):
+                continue
+            add(match.start(), end, "password_assignment")
+    for match in URL_USERINFO_RE.finditer(piece):
+        add(match.start("pass"), match.end("pass"), "url_userinfo")
+    for match in EMAIL_RE.finditer(piece):
         email = match.group(0)
-        if _is_skipped_email(email, text, match.end()):
+        if _is_skipped_email(email, piece, match.end()):
             continue
-        spans.append((match.start(), match.end(), "email"))
-    for match in PHONE_RE.finditer(text):
-        if _inside_uuid_or_hex_run(text, match.start(), match.end()):
+        add(match.start(), match.end(), "email")
+    for match in PHONE_RE.finditer(piece):
+        if _inside_spans(uuid_hex, origin + match.start(), origin + match.end()):
             continue
-        spans.append((match.start(), match.end(), "phone"))
-    for pattern in extra or []:
-        for match in pattern.finditer(text):
-            spans.append((match.start(), match.end(), "extra_denylist"))
+        add(match.start(), match.end(), "phone")
+    for pattern in extra:
+        for match in pattern.finditer(piece):
+            add(match.start(), match.end(), "extra_denylist")
+    return spans
+
+
+def _iter_line_windows(line: str) -> list[tuple[int, str]]:
+    if len(line) <= LINE_SCAN_LIMIT:
+        return [(0, line)]
+    out: list[tuple[int, str]] = []
+    step = LINE_WINDOW - LINE_OVERLAP
+    i = 0
+    while i < len(line):
+        out.append((i, line[i : i + LINE_WINDOW]))
+        if i + LINE_WINDOW >= len(line):
+            break
+        i += step
+    return out
+
+
+def sensitive_spans(
+    text: str, extra: list[re.Pattern[str]] | None = None
+) -> list[tuple[int, int, str]]:
+    """One rule set for tree scan, redact(), and scan_proposal_text()."""
+    extra = extra or []
+    uuid_hex = _uuid_hex_spans(text)
+    lines = text.splitlines(keepends=True)
+    if not any(len(line) > LINE_SCAN_LIMIT for line in lines):
+        return _collapse_spans(_collect_spans(text, extra=extra, uuid_hex=uuid_hex, origin=0))
+    spans: list[tuple[int, int, str]] = []
+    pos = 0
+    for line in lines:
+        for local, chunk in _iter_line_windows(line):
+            spans.extend(
+                _collect_spans(chunk, extra=extra, uuid_hex=uuid_hex, origin=pos + local)
+            )
+        pos += len(line)
     return _collapse_spans(spans)
 
 
@@ -639,6 +836,24 @@ def redact(
     for start, end, rule in reversed(sensitive_spans(text, extra=extra)):
         out = out[:start] + f"[REDACTED:{rule}]" + out[end:]
     return out
+
+
+def redact_data(
+    obj: Any,
+    *,
+    extra: list[re.Pattern[str]] | None = None,
+    instance_root: Path | None = None,
+) -> Any:
+    """Redact strings inside JSON/YAML structures before serialising."""
+    if extra is None:
+        extra = load_extra_patterns(instance_root)
+    if isinstance(obj, str):
+        return redact(obj, extra=extra)
+    if isinstance(obj, list):
+        return [redact_data(x, extra=extra) for x in obj]
+    if isinstance(obj, dict):
+        return {k: redact_data(v, extra=extra) for k, v in obj.items()}
+    return obj
 
 
 def scan_proposal_text(

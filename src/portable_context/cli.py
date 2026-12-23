@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -19,8 +18,8 @@ from portable_context.inbox import apply_proposal, list_inbox, propose
 from portable_context.paths import default_home
 from portable_context.providers import MissingKeyError
 from portable_context.pull import pull as pull_instance
+from portable_context.install_spec import pip_git_spec
 from portable_context.scan import default_public_root, scan_tree
-from portable_context.schema import print_schema, schema_version
 
 
 def _instance_path(path: Path | None) -> Path:
@@ -53,19 +52,17 @@ def main() -> None:
 @click.option("--path", "dest", type=click.Path(), default=None, help="Directory for the instance (default ~/.portable-context).")
 @click.option("--private/--public", default=True, help="Hint that the instance should be a private repo.")
 @click.option("--force", is_flag=True, help="Overwrite template files in a non-empty directory.")
-@click.option("--create-remote", is_flag=True, help="Also run `gh repo create` (requires GitHub CLI).")
-def init(repo: str | None, dest: str | None, private: bool, force: bool, create_remote: bool) -> None:
+def init(repo: str | None, dest: str | None, private: bool, force: bool) -> None:
     """Create a new instance from templates/instance (no personal data)."""
     path = init_instance(
         dest=Path(dest) if dest else None,
         repo=repo,
         private=private,
         force=force,
-        create_remote=create_remote,
     )
     click.echo(f"initialized instance at {path}")
     click.echo("next: edit profile/working-style.md, then `pctx compile && pctx install --harness cursor`")
-    if repo and not create_remote:
+    if repo:
         vis = "--private" if private else "--public"
         click.echo(f"optional: gh repo create {repo} {vis} --source {path} --push")
 
@@ -155,7 +152,10 @@ def install_cmd(
 def scan(root: str | None, public: bool) -> None:
     """Privacy scanner (regex, entropy, denylist). No LLM."""
     target = Path(root).expanduser().resolve() if root else (default_public_root() if public else Path.cwd())
-    findings = scan_tree(target, public=public)
+    try:
+        findings = scan_tree(target, public=public)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     if not findings:
         click.echo(f"scan {'--public ' if public else ''}clean: {target}")
         return
@@ -179,6 +179,7 @@ def inbox() -> None:
 @click.option("--harness", default="manual")
 @click.option("--session-id", default=None)
 @click.option("--action", default="add", type=click.Choice(["add", "update", "supersede"]))
+@click.option("--supersedes", multiple=True, help="Id to mark superseded on apply (repeatable; --action supersede).")
 @click.option("--from-file", "from_file", type=click.Path(), default=None)
 @click.option("--core/--no-core", "core", default=None, help="Set core; omitted leaves the existing value on update.")
 def inbox_propose(
@@ -190,6 +191,7 @@ def inbox_propose(
     harness: str,
     session_id: str | None,
     action: str,
+    supersedes: tuple[str, ...],
     from_file: str | None,
     core: bool | None,
 ) -> None:
@@ -200,11 +202,15 @@ def inbox_propose(
     elif body is None:
         body = sys.stdin.read() if not sys.stdin.isatty() else ""
     meta: dict = {"type": type_name, "id": ident, "title": title}
-    if action != "update":
-        meta["privacy"] = "instance_only"
     if core is not None:
         meta["core"] = core
-    dest = propose(root, meta=meta, body=body or title, harness=harness, session_id=session_id, action=action)
+    if action == "supersede" and supersedes:
+        meta["supersedes"] = list(supersedes)
+    if action == "update":
+        propose_body = body or ""
+    else:
+        propose_body = body or title
+    dest = propose(root, meta=meta, body=propose_body, harness=harness, session_id=session_id, action=action)
     click.echo(str(dest))
 
 
@@ -293,12 +299,13 @@ def hook_enqueue_cmd(harness: str, instance_path: str | None) -> None:
 @main.command("mcp")
 @click.option("--path", "instance_path", type=click.Path(), default=None, help="Instance directory (or PCTX_PATH).")
 def mcp_cmd(instance_path: str | None) -> None:
-    """stdio MCP server for one instance. Requires portable-context[mcp]."""
+    """stdio MCP server for one instance. Requires the mcp extra from git."""
     try:
         import mcp as _mcp  # noqa: F401
     except ImportError as exc:
         raise click.ClickException(
-            "MCP extra is not installed. Run: pip install 'portable-context[mcp]'"
+            "MCP extra is not installed. Run: "
+            f'pip install "{pip_git_spec(extra="mcp")}"'
         ) from exc
     try:
         from portable_context.mcp_server import run_stdio
@@ -308,19 +315,3 @@ def mcp_cmd(instance_path: str | None) -> None:
         ) from exc
     root = _instance_path(Path(instance_path) if instance_path else None)
     run_stdio(root)
-
-
-@main.group()
-def schema() -> None:
-    """Print JSON Schema for concept files."""
-
-
-@schema.command("print")
-@click.option("--kind", type=click.Choice(["concept", "inbox"]), default="concept")
-def schema_print(kind: str) -> None:
-    click.echo(print_schema(kind), nl=False)
-
-
-@schema.command("version")
-def schema_ver() -> None:
-    click.echo(schema_version())

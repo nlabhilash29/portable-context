@@ -14,9 +14,9 @@ rephrase beats a missed secret.
 1. **Capture-time redaction** — `pctx hook enqueue` redacts the payload, then
    writes `inbox/raw/` (gitignored). Concurrent Stop/SessionEnd hooks use unique
    exclusive files.
-2. **Distill pre/post redaction** — transcript text is redacted before it is
-   sent to the provider; the model output is redacted before an inbox file is
-   written.
+2. **Distill pre/post redaction** — transcript text (and the transcript file
+   name) is redacted before it is sent to the provider; LLM JSON is parsed
+   first, then string fields are redacted so the structure stays valid.
 3. **Proposal write** — `pctx inbox propose` and MCP `propose_update` **redact
    then write**. They do not reject; leftover findings are the apply gate's job.
 4. **Apply gate** — `pctx inbox apply` re-runs the scanner and **refuses** on
@@ -75,23 +75,43 @@ Always (tree scan, `redact()`, `scan_proposal_text()`):
   the first colon after `://` and the `@`) is redacted.
 - High-entropy values assigned to secret-like keys
 - OTP / one-time / verification-code phrases, with up to three short fillers
-  (`is` / `was` / `for` / `login` / …) before 4–8 digits
+  (`is` / `was` / `for` / `login` / `code` / `sent` / `received` / …) before
+  4–8 digits. Emphasis (`*` `_`) and backticks around the key or the digits
+  still match.
 - Luhn-valid card numbers; PAN; Aadhaar (`Aadhaar number` / `No.` / `is`, and
   grouped 4-4-4)
 - Phones including `+91` and parenthesized / 5-5 groups. Digit lookarounds
   only; matches inside a UUID or a contiguous hex run of ≥16 characters that
   contains a–f are skipped
 - Emails except `example.com` / `example.org` / `example.net`, `@2x.png`-style
-  asset suffixes, `git@` remotes, and `user@host:path`
-- `privacy.deny_patterns_extra` from the instance `context.yaml`
+  asset suffixes, local-part `git` remotes, and `user@host:` immediately
+  followed by a non-space path that contains `/` or starts with `~`.
+  An address followed by a colon and a sentence, or a colon at end of line,
+  is a finding.
+- `privacy.deny_patterns_extra` from the instance `context.yaml`. Invalid
+  regex or an unreadable `context.yaml` is a **hard error** (fail closed).
+  Single-quote YAML strings that contain backslashes, for example
+  `deny_patterns_extra: ['\bleak\b']`.
 
 Password-assignment **skips** (only): YAML/JSON literals (`true` / `false` /
 `null` / `[]` / `~` / …), placeholders (`<…>`, `${…}`, `***`), exact var refs
 (`$NAME`, `${NAME}`, `$(cmd)`), case-sensitive shell `PWD=`, env lookups
 (`os.environ[…]`, `os.getenv(…)`, `process.env.X`, `req.body.password`,
-`config.password`), type annotations (`str`, `string`, `SecretStr`, `bytes`,
-`Optional[str]`), and the whole-value schema words `required`, `optional`,
-`enabled`, `disabled`, `string`, `path`, `env`, `file`, `redacted`.
+`config.password`, and other **unquoted** identifier chains from `os` /
+`process` / `env` / `config` / `settings` / `self` / `req` / `request` /
+`cfg` / `ctx`, or a dotted chain followed by `(…)` / `[…]`). Quoted dotted
+dotted strings and unknown identifier roots are findings. Type annotations (`str`, `string`,
+`SecretStr`, `bytes`, `Optional[str]`) and the whole-value schema words
+`required`, `optional`, `enabled`, `disabled`, `string`, `path`, `env`,
+`file`, `redacted` are skipped.
+
+Markdown emphasis and backticks around the key or value still match. A value
+that is only markup is not treated as a placeholder. Empty same-line values
+continue onto the next indented line after `:`, or the next line after `=`;
+a nested YAML mapping under a password key (a `type: string` child) stays
+clean. Unquoted values do not swallow a trailing quote, brace, bracket, or
+comma. Proposal fields are redacted **before** YAML/JSON is serialised so
+the output stays valid.
 
 Ordinary English after a password key and a colon is a finding. Rephrase
 (talk about not storing credentials without using that assignment shape).
@@ -117,9 +137,8 @@ committed.
 - Pre-commit only runs after `pre-commit install` and can be bypassed with
   `--no-verify`. CI on push/PR is the always-on gate.
 
-The [privacy-review skill](../skills/portable-context-privacy-review/SKILL.md)
-is an additional, **non-authoritative** aid. Users should read inbox proposals
-before `pctx inbox apply`.
+This document is the privacy reference. The deterministic scanner is
+authoritative. Users should read inbox proposals before `pctx inbox apply`.
 
 ## What never belongs here
 

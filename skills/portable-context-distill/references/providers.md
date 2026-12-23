@@ -1,6 +1,6 @@
 # BYOK providers
 
-Keys stay in the environment. `~/.config/portable-context/providers.yaml` may list `provider`, `model`, and `base_url` but **must not** list keys.
+Keys stay in the environment. Provider, model, and `base_url` come from the CLI, env (`PCTX_PROVIDER`, `PCTX_MODEL`, `OPENAI_BASE_URL`), or the instance `context.yaml` `providers:` block. There is no `~/.config/portable-context/providers.yaml`.
 
 ```bash
 export PCTX_PROVIDER=openai          # or anthropic, gemini, groq, openai_compatible
