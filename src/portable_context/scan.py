@@ -805,13 +805,6 @@ def _password_skip_kind(
         return "schema"
     if _BLOCK_INDICATOR_RE.fullmatch(inner):
         return "block"
-    # Markdown fence marks (` ``` `, `~~~`) are syntax, not a password value.
-    # `_MK` / `_strip_markup` can leave a single leftover backtick.
-    fence_mark = value.strip().strip("'\"")
-    if inner and set(inner) <= {"`", "~"}:
-        return "placeholder"
-    if fence_mark and set(fence_mark) <= {"`", "~"}:
-        return "placeholder"
     return None
 
 
@@ -1257,13 +1250,24 @@ def _card_spans(piece: str) -> list[tuple[int, int]]:
     """
     found: list[tuple[int, int]] = []
     dates = [(m.start(), m.end()) for m in _DATE_SHAPED_RE.finditer(piece)]
+    date_i = 0
+    ndates = len(dates)
 
-    def in_date(g: re.Match[str]) -> bool:
-        return any(a <= g.start() and g.end() <= b for a, b in dates)
+    def in_date(g: re.Match[str], from_i: int) -> bool:
+        gs, ge = g.start(), g.end()
+        j = from_i
+        while j < ndates and dates[j][0] < ge:
+            a, b = dates[j]
+            if a <= gs and ge <= b:
+                return True
+            j += 1
+        return False
 
     groups = list(re.finditer(r"\d+", piece))
     for i, start_g in enumerate(groups):
-        if in_date(start_g):
+        while date_i < ndates and dates[date_i][1] <= start_g.start():
+            date_i += 1
+        if in_date(start_g, date_i):
             continue
         acc = 0
         parts: list[str] = []
@@ -1271,7 +1275,7 @@ def _card_spans(piece: str) -> list[tuple[int, int]]:
         prev_end = start_g.start()
         for group in groups[i:]:
             if group is not start_g:
-                if in_date(group):
+                if in_date(group, date_i):
                     break
                 gap = piece[prev_end : group.start()]
                 if not gap or _CARD_GAP_RE.fullmatch(gap) is None:
@@ -1334,8 +1338,6 @@ def _more_indented_body(
             if last_end is not None:
                 last_end = next_pos
             continue
-        if stripped.startswith("#"):
-            continue
         indent = len(line) - len(line.lstrip(" \t"))
         if indent <= min_indent:
             break
@@ -1368,12 +1370,18 @@ def _first_cred_offset(text: str, start: int, end: int) -> int | None:
         if ls >= end:
             break
         stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        if not stripped:
             continue
         le = min(ls + len(line.rstrip("\r")), end)
         if ls < le and _line_cred_starts(text, ls, le):
             return ls
     return None
+
+
+def _is_fence_mark(value: str) -> bool:
+    """True for a line that is only backticks or tildes (``` / ~~~)."""
+    s = value.strip().strip("'\"")
+    return len(s) >= 3 and set(s) <= {"`", "~"}
 
 
 def _maybe_multiline_body_span(
@@ -1436,11 +1444,7 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
         for ls, line, next_pos in _iter_phys_lines(text, body_at):
             stripped = line.strip()
             if continued:
-                if (
-                    not stripped
-                    or stripped.startswith("#")
-                    or not _looks_like_continued_value(stripped)
-                ):
+                if not stripped or not _looks_like_continued_value(stripped):
                     break
                 line_end = ls + len(line.rstrip("\r"))
                 if not _is_skipped_password_value(
@@ -1451,18 +1455,17 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
                 body_hi = line_end
                 for ls2, line2, _next2 in _iter_phys_lines(text, next_pos):
                     st2 = line2.strip()
-                    if (
-                        not st2
-                        or st2.startswith("#")
-                        or not _looks_like_continued_value(st2)
-                    ):
+                    if not st2 or not _looks_like_continued_value(st2):
                         break
                     body_hi = ls2 + len(line2.rstrip("\r"))
                 cred_at = _first_cred_offset(text, ls, body_hi)
                 if cred_at is not None:
                     spans.append((cred_at, body_hi, "password_assignment"))
                 break
-            if not stripped or stripped.startswith("#"):
+            if not stripped:
+                continue
+            lead_here = len(line) - len(line.lstrip(" \t"))
+            if stripped.startswith("#") and lead_here <= len(key_indent):
                 continue
             fence = _FENCE_OPEN_RE.match(line)
             if fence:
@@ -1516,10 +1519,13 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
                 items = [(ls, raw_val, ls + len(line.rstrip("\r")))]
                 for ls2, line2, _next2 in _iter_phys_lines(text, next_pos):
                     st2 = line2.strip()
-                    if not st2 or st2.startswith("#"):
+                    if not st2:
                         continue
                     seq2 = _SEQ_ITEM_RE.match(line2)
                     if not seq2 or len(seq2.group(1)) < len(key_indent):
+                        lead2 = len(line2) - len(line2.lstrip(" \t"))
+                        if st2.startswith("#") and lead2 <= len(key_indent):
+                            continue
                         break
                     raw2 = seq2.group(2).strip()
                     if _BLOCK_INDICATOR_RE.fullmatch(raw2):
@@ -1527,7 +1533,9 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
                     items.append((ls2, raw2, ls2 + len(line2.rstrip("\r"))))
                 first_raw = items[0][1]
                 seq_end = items[-1][2]
-                if not _is_skipped_password_value(
+                if _is_fence_mark(first_raw):
+                    spans.append((match.start(), seq_end, "password_assignment"))
+                elif not _is_skipped_password_value(
                     first_raw, fullkey=fullkey, quoted=False, sep=sep
                 ):
                     spans.append(
@@ -1544,7 +1552,7 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
                 skipped_any = False
                 for ls2, line2, next2 in _iter_phys_lines(text, next_pos):
                     st2 = line2.strip()
-                    if not st2 or st2.startswith("#"):
+                    if not st2:
                         continue
                     ind2 = len(line2) - len(line2.lstrip(" \t"))
                     if ind2 <= len(dash_indent):
@@ -1596,7 +1604,7 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
                         body_hi = line_end
                         for ls3, line3, _next3 in _iter_phys_lines(text, next2):
                             st3 = line3.strip()
-                            if not st3 or st3.startswith("#"):
+                            if not st3:
                                 continue
                             if len(line3) - len(line3.lstrip(" \t")) <= len(dash_indent):
                                 break
@@ -1620,7 +1628,7 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
                 body_hi = line_end
                 for ls2, line2, _next2 in _iter_phys_lines(text, next_pos):
                     st2 = line2.strip()
-                    if not st2 or st2.startswith("#"):
+                    if not st2:
                         continue
                     lead2 = len(line2) - len(line2.lstrip(" \t"))
                     if lead2 <= len(key_indent):
@@ -1635,15 +1643,28 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
             if _MAPPING_CHILD_RE.match(rest):
                 break
             line_end = ls + len(line.rstrip("\r"))
-            if not _is_skipped_password_value(
+            if _is_fence_mark(stripped) or not _is_skipped_password_value(
                 stripped, fullkey=fullkey, quoted=False, sep=sep
             ):
-                spans.append((match.start(), line_end, "password_assignment"))
+                body_hi = line_end
+                if _is_fence_mark(stripped):
+                    for ls2, line2, _next2 in _iter_phys_lines(text, next_pos):
+                        st2 = line2.strip()
+                        if not st2:
+                            continue
+                        lead2 = len(line2) - len(line2.lstrip(" \t"))
+                        if lead2 <= len(key_indent):
+                            break
+                        rest2 = line2.lstrip(" \t")
+                        if _MAPPING_CHILD_RE.match(rest2):
+                            break
+                        body_hi = ls2 + len(line2.rstrip("\r"))
+                spans.append((match.start(), body_hi, "password_assignment"))
                 break
             body_hi = line_end
             for ls2, line2, _next2 in _iter_phys_lines(text, next_pos):
                 st2 = line2.strip()
-                if not st2 or st2.startswith("#"):
+                if not st2:
                     continue
                 lead2 = len(line2) - len(line2.lstrip(" \t"))
                 if lead2 <= len(key_indent):

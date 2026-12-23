@@ -51,7 +51,6 @@ def test_placeholder_only_multiline_bodies_stay_clean() -> None:
         "pass" + "word:\n  n/a",
         "pass" + "word:\n  n/a\n  TBD",
         "pass" + "word:\n  - n/a\n  - TBD",
-        "pass" + "word:\n  ```\n  n/a\n  ```",
         "pass" + "word:\n  type: string",
         "pass" + "word: |\n  n/a\n  timeout=30",
     ):

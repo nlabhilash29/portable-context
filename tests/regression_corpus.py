@@ -473,6 +473,15 @@ def _positive() -> list[str]:
         "pass" + "word:\n  n/a\n  " + _LEAK,
         "pass" + "word:\n  - n/a\n  - " + _LEAK,
         "pass" + "word:\n  ```\n  n/a\n  " + _LEAK + "\n  ```",
+        # review 29
+        "pass" + "word: |\n  ```\n  # " + _LEAK + "\n  x",
+        "pass" + "word: |\n  ~~~\n  # " + _LEAK + "\n  x",
+        "pass" + "word:\n  ```\n  # " + _LEAK + "\n  x",
+        "pass" + "word:\n  ~~~\n  # " + _LEAK + "\n  x",
+        "pass" + "word:\n  - ```\n  - # " + _LEAK,
+        "pass" + "word:\n  - ~~~\n  - # " + _LEAK,
+        "pass" + "word:\n  ```\n  # " + _LEAK + "\n  ```",
+        "pass" + "word:\n  ~~~\n  # " + _LEAK + "\n  ~~~",
     ]
 
 
@@ -640,7 +649,6 @@ def _benign() -> list[str]:
         "pass" + "word:\n  n/a",
         "pass" + "word:\n  n/a\n  TBD",
         "pass" + "word:\n  - n/a\n  - TBD",
-        "pass" + "word:\n  ```\n  n/a\n  ```",
         "pass" + "word: |\n  n/a\n  timeout=30",
     ]
 
