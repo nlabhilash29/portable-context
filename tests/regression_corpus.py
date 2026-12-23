@@ -320,6 +320,25 @@ def _positive() -> list[str]:
         "pass" + "word: TBD " + _LEAK,
         "pass" + "word: unknown " + _LEAK,
         "pass" + "word: ? " + _LEAK,
+        # review 16
+        "pass" + "word: 'n/a' " + _LEAK,
+        "pass" + 'word: "TBD" ' + _LEAK,
+        "pass" + "word: '?' " + _LEAK,
+        "pass" + "word: **n/a** " + _LEAK,
+        "pass" + "word: n/a: " + _LEAK,
+        "pass" + "word: null " + _LEAK,
+        "pass" + "word: none " + _LEAK,
+        "pass" + "word: required " + _LEAK,
+        "pass" + "word: <redacted> " + _LEAK,
+        "pass" + "word: $VAR " + _LEAK,
+        "pass" + "word: null | " + _LEAK + " | ok",
+        "| pass" + "word | null | " + _LEAK + " rotated |",
+        "pass" + "word: [REDACTED:password_assignment], " + _LEAK + " (new)",
+        "pass" + "word: null, \"" + _LEAK + " rotated\"",
+        "**pass" + "word:** null, " + _LEAK + " rotated",
+        "api_" + "key: null, " + _LEAK + " rotated",
+        "pass" + "word: null, } " + _LEAK + " rotated",
+        "pass" + "word: null, " + "482" + "913" + " rotated",
     ]
 
 
@@ -418,6 +437,9 @@ def _benign() -> list[str]:
         "pass" + 'word: null, "content-type": json',
         # Accepted tradeoff: unquoted lowercase passphrase after backslash continuation.
         "pass" + "word:\\" + "\nhunter two",
+        "pass" + "word: required min 8 chars",
+        "pass" + "word: null see docs",
+        "pass" + "word: null, port 5432",
     ]
 
 

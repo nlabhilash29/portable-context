@@ -813,8 +813,50 @@ def _rest_is_line_end(text: str, idx: int, line_end: int) -> bool:
     return idx >= line_end or text[idx] == "#"
 
 
+def _token_might_be_credential_like(token: str) -> bool:
+    """Cheap shape check: no placeholder/schema lookups."""
+    inner = token.strip().strip("'\"")
+    if inner and inner[0] in "*_`":
+        inner = inner.strip("*_`")
+    if not inner:
+        return False
+    n = len(inner)
+    if inner.isdigit():
+        # 6–8 digits in leftover; 4-digit years (and ports like 5432) stay clean.
+        return 6 <= n <= 8
+    has_digit = False
+    has_letter = False
+    has_upper = False
+    has_lower = False
+    for ch in inner:
+        if ch.isdigit():
+            has_digit = True
+        elif ch.isalpha():
+            has_letter = True
+            if ch.isupper():
+                has_upper = True
+            else:
+                has_lower = True
+        if has_digit and has_letter and n >= 8:
+            return True
+        if n >= 10 and has_upper and has_lower:
+            return True
+    return (n >= 8 and has_letter and has_digit) or (
+        n >= 10 and has_upper and has_lower
+    )
+
+
+def _remainder_may_contain_cred(text: str) -> bool:
+    for tok in re.findall(r"[^\s,;()]+", text):
+        if _token_might_be_credential_like(tok):
+            return True
+    return False
+
+
 def _word_is_credential_like(token: str) -> bool:
-    """Len >= 8 with a letter and a digit, or len >= 10 mixed case."""
+    """Len >= 8 with a letter and a digit, len >= 10 mixed case, or 6–8 digits."""
+    if not _token_might_be_credential_like(token):
+        return False
     inner = _strip_markup(token.strip().strip("'\""))
     if not inner:
         return False
@@ -826,6 +868,8 @@ def _word_is_credential_like(token: str) -> bool:
         or inner in {"[]", "{}"}
     ):
         return False
+    if inner.isdigit() and 6 <= len(inner) <= 8:
+        return True
     if len(inner) >= 8 and re.search(r"[A-Za-z]", inner) and re.search(r"\d", inner):
         return True
     if len(inner) >= 10 and re.search(r"[A-Z]", inner) and re.search(r"[a-z]", inner):
@@ -850,10 +894,15 @@ def _word_is_leftover_skip(token: str) -> bool:
 
 
 _BARE_PLACEHOLDER_ISH = frozenset({"n/a", "tbd", "unknown", "?"})
+_REST_SCAN_KINDS = frozenset({"placeholder", "literal", "schema", "var"})
 
 
 def _is_bare_placeholder_ish(token: str) -> bool:
-    inner = _strip_markup(token.strip().strip("'\""))
+    """True for n/a, TBD, unknown, ? after markup/quotes and a trailing : or =."""
+    inner = token.strip().strip("'\"")
+    inner = _strip_markup(inner).strip("*_`")
+    inner = inner.rstrip(":=").strip()
+    inner = _strip_markup(inner)
     return inner.lower() in _BARE_PLACEHOLDER_ISH
 
 
@@ -877,6 +926,13 @@ def _flag_leftover_tokens(
     *,
     single_eol: bool,
 ) -> tuple[int, int] | None:
+    chunk = text[pos:window_end]
+    if not _remainder_may_contain_cred(chunk):
+        if not single_eol:
+            return None
+        stripped = chunk.strip(" \t")
+        if not stripped or " " in stripped or "\t" in stripped:
+            return None
     flagged: list[tuple[int, int]] = []
     tok_count = 0
     while pos < window_end:
@@ -908,6 +964,27 @@ def _flag_leftover_tokens(
     return None
 
 
+def _unpunctuated_rest_start(text: str, value_end: int) -> int | None:
+    """Index of space-separated rest, or None when leftover punct owns the line."""
+    if _glued_punct_index(text, value_end) is not None:
+        return None
+    n = len(text)
+    nl = text.find("\n", value_end)
+    line_end = n if nl == -1 else nl
+    if line_end > value_end and text[line_end - 1] == "\r":
+        line_end -= 1
+    i = value_end
+    while i < line_end and text[i] in " \t":
+        i += 1
+    while i < line_end and text[i] in _LEAD_CLOSERS:
+        i += 1
+        while i < line_end and text[i] in " \t":
+            i += 1
+    if i >= line_end or text[i] == "#" or text[i] in _LEFTOVER_PUNCT:
+        return None
+    return i
+
+
 def _credential_like_line_rest(text: str, start: int) -> tuple[int, int] | None:
     n = len(text)
     nl = text.find("\n", start)
@@ -915,6 +992,8 @@ def _credential_like_line_rest(text: str, start: int) -> tuple[int, int] | None:
     if line_end > start and text[line_end - 1] == "\r":
         line_end -= 1
     window_end = min(line_end, start + _LEFTOVER_WINDOW)
+    if not _remainder_may_contain_cred(text[start:window_end]):
+        return None
     return _flag_leftover_tokens(
         text, start, line_end, window_end, single_eol=False
     )
@@ -926,9 +1005,10 @@ def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
     A single leftover token that ends the line (whitespace, quote, table
     pipe, ``,``/``;``/``)``/``]``/``}``, or a ``#`` comment) is a secret
     unless it is a placeholder or YAML/JSON literal. Multi-word leftover
-    flags credential-like tokens (len>=8 with a letter and a digit, or
-    len>=10 mixed case). After a comma, ``)``/``}``/``]`` close only when
-    the rest is more of those delimiters and whitespace.
+    flags credential-like tokens (len>=8 with a letter and a digit,
+    len>=10 mixed case, or a 6–8 digit token that is not a 4-digit year).
+    After a comma, ``)``/``}``/``]`` close only when the rest is more of
+    those delimiters and whitespace.
     """
     n = len(text)
     nl = text.find("\n", value_end)
@@ -1403,16 +1483,23 @@ def _collect_spans(
             if "\n" in raw or "\\n" in raw:
                 if token == "-" or _MAPPING_CHILD_RE.match(token):
                     continue
+            rest = None
+            if leftover is None:
+                rest_at = _unpunctuated_rest_start(piece, end)
+                if rest_at is not None and (
+                    kind in _REST_SCAN_KINDS or _is_bare_placeholder_ish(token)
+                ):
+                    rest = _credential_like_line_rest(piece, rest_at)
             if kind is not None:
                 if leftover is not None and kind in _SOFT_PASSWORD_SKIP:
                     add(leftover[0], leftover[1], "password_assignment")
+                elif rest is not None and kind in _REST_SCAN_KINDS:
+                    add(rest[0], rest[1], "password_assignment")
                 continue
             if leftover is not None:
                 end = leftover[1]
-            elif not quoted and _is_bare_placeholder_ish(token):
-                rest = _credential_like_line_rest(piece, end)
-                if rest is not None:
-                    end = rest[1]
+            elif rest is not None:
+                end = rest[1]
             add(match.start(), end, "password_assignment")
         for match in PASSWORD_FLAG_RE.finditer(piece):
             token = match.group("uval")
