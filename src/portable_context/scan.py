@@ -295,7 +295,7 @@ PASSWORD_KEY_LINE_RE = re.compile(
             r"[ \t]{0,10}(?::=|:)[ \t]{0,10}(?P<block>[|>][-+]?)?",
             r"|[ \t]{0,10}(?P<eq>==|=)[ \t]{0,10}",
             r")",
-            r"[ \t]{0,10}(?:\\[ \t]*)?$",
+            r"[ \t]{0,10}(?:\\[ \t]*)?\r?$",
         ]
     )
 )
@@ -792,15 +792,82 @@ def _is_skipped_password_value(
 _LEFTOVER_WINDOW = 256
 _LEFTOVER_PUNCT = frozenset(".,;|")
 _SOFT_PASSWORD_SKIP = frozenset({"placeholder", "literal", "schema"})
+_LEAD_CLOSERS = ")]}'\""
+_COMMA_CLOSERS = " \t)}]"
+_EOL_TRAIL = " \t'\"|,;)]}"
+
+
+def _glued_punct_index(text: str, value_end: int) -> int | None:
+    glued = value_end
+    while glued > 0 and text[glued - 1] in " \t":
+        glued -= 1
+    if glued > 0 and text[glued - 1] in ".|;":
+        return glued - 1
+    return None
+
+
+def _rest_is_line_end(text: str, idx: int, line_end: int) -> bool:
+    """True when only closers, whitespace, or a ``#`` comment remain."""
+    while idx < line_end and text[idx] in _EOL_TRAIL:
+        idx += 1
+    return idx >= line_end or text[idx] == "#"
+
+
+def _word_is_credential_like(token: str) -> bool:
+    """Len >= 8 with a letter and a digit, or len >= 10 mixed case."""
+    inner = _strip_markup(token.strip().strip("'\""))
+    if not inner:
+        return False
+    if (
+        _is_placeholder_secret(token)
+        or _is_placeholder_secret(inner)
+        or inner.lower() in YAML_JSON_LITERALS
+        or inner.lower() in SCHEMA_WORDS
+        or inner in {"[]", "{}"}
+    ):
+        return False
+    if len(inner) >= 8 and re.search(r"[A-Za-z]", inner) and re.search(r"\d", inner):
+        return True
+    if len(inner) >= 10 and re.search(r"[A-Z]", inner) and re.search(r"[a-z]", inner):
+        return True
+    return False
+
+
+def _word_is_leftover_skip(token: str) -> bool:
+    inner = _strip_markup(token.strip().strip("'\""))
+    core = inner.rstrip(" \t|;.")
+    return (
+        not inner
+        or _is_placeholder_secret(token)
+        or _is_placeholder_secret(inner)
+        or inner.lower() in YAML_JSON_LITERALS
+        or core.lower() in YAML_JSON_LITERALS
+        or inner.lower() in SCHEMA_WORDS
+        or core.lower() in SCHEMA_WORDS
+        or inner in {"[]", "{}"}
+        or not re.search(r"[0-9A-Za-z]", inner)
+    )
+
+
+def _looks_like_continued_value(stripped: str) -> bool:
+    """Backslash continuation: one token, or a credential-like word. Not prose."""
+    parts = re.findall(r"[^\s,;()]+", stripped)
+    if not parts:
+        return False
+    if len(parts) == 1:
+        return True
+    return any(_word_is_credential_like(part) for part in parts)
 
 
 def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
-    """Leftover after a skipped value plus ``.``, ``,``, ``;`` or ``|``.
+    """Leftover after a value plus ``.``, ``,``, ``;`` or ``|``.
 
-    Secret only when it is one token that ends the line (whitespace, a
-    closing quote, or a table pipe after it) and is not a placeholder or
-    YAML/JSON literal. Multi-word prose is clean. After a comma, ``}``/``]``
-    close only when the rest is more of those delimiters and whitespace.
+    A single leftover token that ends the line (whitespace, quote, table
+    pipe, ``,``/``;``/``)``/``]``/``}``, or a ``#`` comment) is a secret
+    unless it is a placeholder or YAML/JSON literal. Multi-word leftover
+    flags credential-like tokens (len>=8 with a letter and a digit, or
+    len>=10 mixed case). After a comma, ``)``/``}``/``]`` close only when
+    the rest is more of those delimiters and whitespace.
     """
     n = len(text)
     nl = text.find("\n", value_end)
@@ -810,26 +877,15 @@ def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
     i = value_end
     while i < line_end and text[i] in " \t":
         i += 1
-    while i < line_end and text[i] in ")]'\"":
+    while i < line_end and text[i] in _LEAD_CLOSERS:
         i += 1
         while i < line_end and text[i] in " \t":
             i += 1
-    if i >= line_end or text[i] == "#":
-        glued = value_end
-        while glued > 0 and text[glued - 1] in " \t":
-            glued -= 1
-        if glued > 0 and text[glued - 1] in ".|;":
-            i = glued - 1
-        else:
+    if i >= line_end or text[i] == "#" or text[i] not in _LEFTOVER_PUNCT:
+        glued = _glued_punct_index(text, value_end)
+        if glued is None:
             return None
-    elif text[i] not in _LEFTOVER_PUNCT:
-        glued = value_end
-        while glued > 0 and text[glued - 1] in " \t":
-            glued -= 1
-        if glued > 0 and text[glued - 1] in ".|;":
-            i = glued - 1
-        else:
-            return None
+        i = glued
     punct = text[i]
     i += 1
     while i < line_end and text[i] in " \t":
@@ -837,7 +893,7 @@ def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
     window_end = min(line_end, i + _LEFTOVER_WINDOW)
     if punct == ",":
         k = i
-        while k < line_end and text[k] in " \t}]":
+        while k < line_end and text[k] in _COMMA_CLOSERS:
             k += 1
         if k >= line_end or text[k] == "#":
             return None
@@ -854,38 +910,47 @@ def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
             i += 1
         if i >= window_end or text[i] == "#":
             return None
-    tok = re.match(r"[^\s,;()]+", text[i:window_end])
-    if tok is None:
+    flagged: list[tuple[int, int]] = []
+    tok_count = 0
+    pos = i
+    while pos < window_end:
+        while pos < window_end and text[pos] in " \t,;()'\"|":
+            pos += 1
+        if pos >= window_end or text[pos] == "#":
+            break
+        tok = re.match(r"[^\s,;()]+", text[pos:window_end])
+        if tok is None:
+            break
+        raw = tok.group(0)
+        trimmed = _trim_trailing_delims(raw)
+        tok_count += 1
+        if not _word_is_leftover_skip(trimmed):
+            if _word_is_credential_like(trimmed) or (
+                tok_count == 1 and _rest_is_line_end(text, pos + len(trimmed), line_end)
+            ):
+                flagged.append((pos, pos + len(trimmed)))
+        pos += len(raw)
+    if not flagged:
         return None
-    raw = tok.group(0)
-    trimmed = _trim_trailing_delims(raw)
-    j = i + len(trimmed)
-    while j < line_end and text[j] in " \t'\"|":
-        j += 1
-    if j < line_end:
-        return None
-    inner = _strip_markup(trimmed.strip().strip("'\""))
-    core = inner.rstrip(" \t|;.")
-    if (
-        not inner
-        or _is_placeholder_secret(trimmed)
-        or _is_placeholder_secret(inner)
-        or inner.lower() in YAML_JSON_LITERALS
-        or core.lower() in YAML_JSON_LITERALS
-        or inner.lower() in SCHEMA_WORDS
-        or core.lower() in SCHEMA_WORDS
-        or inner in {"[]", "{}"}
-        or not re.search(r"[0-9A-Za-z]", inner)
-    ):
-        return None
-    return i, i + len(trimmed)
+    if tok_count == 1 and flagged:
+        return flagged[0]
+    cred = [span for span in flagged if _word_is_credential_like(text[span[0] : span[1]])]
+    if cred:
+        return cred[0][0], cred[-1][1]
+    return None
 
 
 _EXCERPT_CAP = 240
 
 
-def _first_line_excerpt(text: str, start: int, end: int, rule: str) -> str:
-    """Excerpt from the first physical line of a span; never later lines."""
+def _first_line_excerpt(
+    text: str,
+    start: int,
+    end: int,
+    rule: str,
+    spans: list[tuple[int, int, str]] | None = None,
+) -> str:
+    """Excerpt from the first physical line; mask every span on that line."""
     line_start = text.rfind("\n", 0, start) + 1
     nl = text.find("\n", line_start)
     line_end = len(text) if nl == -1 else nl
@@ -895,11 +960,38 @@ def _first_line_excerpt(text: str, start: int, end: int, rule: str) -> str:
         line_start = max(line_start, start - _EXCERPT_CAP // 2)
     clip_end = min(line_end, line_start + _EXCERPT_CAP)
     line = text[line_start:clip_end]
+    masks: list[tuple[int, int, str]] = []
+    for s, e, r in _spans_overlapping(spans or [], line_start, clip_end):
+        rel_s = max(0, s - line_start)
+        rel_e = min(len(line), e - line_start)
+        if rel_s < rel_e:
+            masks.append((rel_s, rel_e, r))
     rel_s = max(0, min(len(line), start - line_start))
     rel_e = max(rel_s, min(len(line), end - line_start))
     if rel_s < rel_e:
-        return line[:rel_s] + f"[REDACTED:{rule}]" + line[rel_e:]
-    return line
+        masks.append((rel_s, rel_e, rule))
+    if not masks:
+        return line
+    return _redact_join(line, _collapse_spans(masks))
+
+
+def _spans_overlapping(
+    spans: list[tuple[int, int, str]], lo: int, hi: int
+) -> list[tuple[int, int, str]]:
+    """Spans that overlap ``[lo, hi)``. *spans* must be sorted by start."""
+    if not spans or lo >= hi:
+        return []
+    i = bisect.bisect_left(spans, (lo, -1, ""))
+    while i > 0 and spans[i - 1][1] > lo:
+        i -= 1
+    out: list[tuple[int, int, str]] = []
+    n = len(spans)
+    while i < n and spans[i][0] < hi:
+        start, end, rule = spans[i]
+        if end > lo:
+            out.append((start, end, rule))
+        i += 1
+    return out
 
 
 def _uuid_hex_spans(text: str) -> list[tuple[int, int]]:
@@ -1087,6 +1179,21 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
             continue
         for ls, line, next_pos in _iter_phys_lines(text, body_at):
             stripped = line.strip()
+            if continued:
+                if (
+                    not stripped
+                    or stripped.startswith("#")
+                    or not _looks_like_continued_value(stripped)
+                ):
+                    break
+                if _is_skipped_password_value(
+                    stripped, fullkey=fullkey, quoted=False, sep=sep
+                ):
+                    break
+                spans.append(
+                    (match.start(), ls + len(line.rstrip("\r")), "password_assignment")
+                )
+                break
             if not stripped or stripped.startswith("#"):
                 continue
             fence = _FENCE_OPEN_RE.match(line)
@@ -1170,7 +1277,7 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
                 break
             lead = len(line) - len(line.lstrip(" \t"))
             rest = line.lstrip(" \t")
-            if is_eq or continued:
+            if is_eq:
                 if _is_skipped_password_value(
                     stripped, fullkey=fullkey, quoted=False, sep=sep
                 ):
@@ -1252,6 +1359,8 @@ def _collect_spans(
                 if leftover is not None and kind in _SOFT_PASSWORD_SKIP:
                     add(leftover[0], leftover[1], "password_assignment")
                 continue
+            if leftover is not None:
+                end = leftover[1]
             add(match.start(), end, "password_assignment")
         for match in PASSWORD_FLAG_RE.finditer(piece):
             token = match.group("uval")
@@ -1406,7 +1515,7 @@ def findings_from_text(
     findings: list[Finding] = []
     for start, end, rule in spans:
         line = bisect.bisect_right(starts, start)
-        excerpt = _first_line_excerpt(text, start, end, rule)
+        excerpt = _first_line_excerpt(text, start, end, rule, spans)
         findings.append(
             Finding(
                 path=path,

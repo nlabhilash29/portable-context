@@ -283,6 +283,32 @@ def _positive() -> list[str]:
         "pass" + "word: null, } " + _LEAK,
         "pass" + "word: null, ] " + _LEAK,
         "pass" + "word: [REDACTED:password_assignment], ] " + _LEAK,
+        # review 14
+        "pass" + "word: null, " + _LEAK + " rotated",
+        "pass" + "word: null. " + _LEAK + " is the new one",
+        "pass" + "word: null. " + _LEAK + " (rotated)",
+        "pass" + "word: null, rotated to " + _LEAK,
+        "pass" + "word: null, " + _LEAK + ",",
+        "pass" + "word: null. " + _LEAK + ",",
+        "pass" + "word: null, " + _LEAK + ";",
+        "(pass" + "word: null, " + _LEAK + ")",
+        "pass" + "word: null, " + _LEAK + " }",
+        "pass" + "word: null, " + _LEAK + " # rotated",
+        "pass" + "word: null, ) " + _LEAK,
+        "pass" + "word: n/a, " + _LEAK,
+        "pass" + "word: TBD, " + _LEAK,
+        "pass" + "word: unknown. " + _LEAK,
+        "pwd" + ": n/a; " + _LEAK,
+        "sec" + "ret: n/a, " + _LEAK,
+        "pass" + "word: ?, " + _LEAK,
+        "pass" + "word: n/a, real one " + _LEAK,
+        "pass" + "word: placeholder, " + _LEAK,
+        "pass" + "word:\\\r\n" + _LEAK,
+        "pass" + "word:\\\r\n  " + _LEAK,
+        "api_" + "key:\\\r\n" + _LEAK,
+        "sec" + "ret:\\\r\n" + _LEAK,
+        # Fail-closed leftover: credential-shaped token in leftover prose.
+        "pass" + "word: required. Must contain " + "A1b2" + "C3d4" + " and symbols",
     ]
 
 
@@ -371,6 +397,12 @@ def _benign() -> list[str]:
         "pass" + "word: null,}",
         "pass" + "word: null,]",
         "pass" + 'word: null, "content-type": "json"',
+        "pass" + "word: required. Then continue.",
+        "Reset your pass" + "word:\\\nOpen Settings and choose Security.",
+        "pass" + "word: \\\nnext paragraph",
+        "- Pass" + "word:\\\n  stored in the vault",
+        "pass" + "word:\\\n\nNext section",
+        "pass" + "word:\\\n# comment\nNext section",
     ]
 
 
