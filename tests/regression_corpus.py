@@ -309,6 +309,17 @@ def _positive() -> list[str]:
         "sec" + "ret:\\\r\n" + _LEAK,
         # Fail-closed leftover: credential-shaped token in leftover prose.
         "pass" + "word: required. Must contain " + "A1b2" + "C3d4" + " and symbols",
+        # review 15
+        "pass" + "word:\\" + "\n" + '"hunter two"',
+        "pass" + "word:\\" + "\n" + "'hunter two'",
+        "pass" + "word: null, new: " + _LEAK,
+        "pass" + "word: null, now: " + _LEAK,
+        "pass" + "word: null, is: " + _LEAK,
+        "pass" + "word: n/a, new: " + _LEAK,
+        "pass" + "word: n/a " + _LEAK,
+        "pass" + "word: TBD " + _LEAK,
+        "pass" + "word: unknown " + _LEAK,
+        "pass" + "word: ? " + _LEAK,
     ]
 
 
@@ -403,6 +414,10 @@ def _benign() -> list[str]:
         "- Pass" + "word:\\\n  stored in the vault",
         "pass" + "word:\\\n\nNext section",
         "pass" + "word:\\\n# comment\nNext section",
+        "pass" + "word: null, timeout: 30",
+        "pass" + 'word: null, "content-type": json',
+        # Accepted tradeoff: unquoted lowercase passphrase after backslash continuation.
+        "pass" + "word:\\" + "\nhunter two",
     ]
 
 

@@ -849,14 +849,75 @@ def _word_is_leftover_skip(token: str) -> bool:
     )
 
 
+_BARE_PLACEHOLDER_ISH = frozenset({"n/a", "tbd", "unknown", "?"})
+
+
+def _is_bare_placeholder_ish(token: str) -> bool:
+    inner = _strip_markup(token.strip().strip("'\""))
+    return inner.lower() in _BARE_PLACEHOLDER_ISH
+
+
 def _looks_like_continued_value(stripped: str) -> bool:
-    """Backslash continuation: one token, or a credential-like word. Not prose."""
+    """Backslash continuation: quoted line, one token, or a credential-like word."""
+    if stripped[:1] in {"'", '"'}:
+        return True
     parts = re.findall(r"[^\s,;()]+", stripped)
     if not parts:
         return False
     if len(parts) == 1:
         return True
     return any(_word_is_credential_like(part) for part in parts)
+
+
+def _flag_leftover_tokens(
+    text: str,
+    pos: int,
+    line_end: int,
+    window_end: int,
+    *,
+    single_eol: bool,
+) -> tuple[int, int] | None:
+    flagged: list[tuple[int, int]] = []
+    tok_count = 0
+    while pos < window_end:
+        while pos < window_end and text[pos] in " \t,;()'\"|":
+            pos += 1
+        if pos >= window_end or text[pos] == "#":
+            break
+        tok = re.match(r"[^\s,;()]+", text[pos:window_end])
+        if tok is None:
+            break
+        raw = tok.group(0)
+        trimmed = _trim_trailing_delims(raw)
+        tok_count += 1
+        if not _word_is_leftover_skip(trimmed):
+            if _word_is_credential_like(trimmed) or (
+                single_eol
+                and tok_count == 1
+                and _rest_is_line_end(text, pos + len(trimmed), line_end)
+            ):
+                flagged.append((pos, pos + len(trimmed)))
+        pos += len(raw)
+    if not flagged:
+        return None
+    if tok_count == 1 and flagged:
+        return flagged[0]
+    cred = [span for span in flagged if _word_is_credential_like(text[span[0] : span[1]])]
+    if cred:
+        return cred[0][0], cred[-1][1]
+    return None
+
+
+def _credential_like_line_rest(text: str, start: int) -> tuple[int, int] | None:
+    n = len(text)
+    nl = text.find("\n", start)
+    line_end = n if nl == -1 else nl
+    if line_end > start and text[line_end - 1] == "\r":
+        line_end -= 1
+    window_end = min(line_end, start + _LEFTOVER_WINDOW)
+    return _flag_leftover_tokens(
+        text, start, line_end, window_end, single_eol=False
+    )
 
 
 def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
@@ -891,6 +952,7 @@ def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
     while i < line_end and text[i] in " \t":
         i += 1
     window_end = min(line_end, i + _LEFTOVER_WINDOW)
+    assign_tail = False
     if punct == ",":
         k = i
         while k < line_end and text[k] in _COMMA_CLOSERS:
@@ -899,8 +961,13 @@ def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
             return None
         if k != i:
             i = k
-        elif _ASSIGN_TAIL_RE.match(text[i:window_end]):
-            return None
+        else:
+            tail = _ASSIGN_TAIL_RE.match(text[i:window_end])
+            if tail is not None:
+                assign_tail = True
+                i += tail.end()
+                while i < line_end and text[i] in " \t":
+                    i += 1
         window_end = min(line_end, i + _LEFTOVER_WINDOW)
     elif i >= line_end or text[i] == "#":
         return None
@@ -910,34 +977,9 @@ def _leftover_span(text: str, value_end: int) -> tuple[int, int] | None:
             i += 1
         if i >= window_end or text[i] == "#":
             return None
-    flagged: list[tuple[int, int]] = []
-    tok_count = 0
-    pos = i
-    while pos < window_end:
-        while pos < window_end and text[pos] in " \t,;()'\"|":
-            pos += 1
-        if pos >= window_end or text[pos] == "#":
-            break
-        tok = re.match(r"[^\s,;()]+", text[pos:window_end])
-        if tok is None:
-            break
-        raw = tok.group(0)
-        trimmed = _trim_trailing_delims(raw)
-        tok_count += 1
-        if not _word_is_leftover_skip(trimmed):
-            if _word_is_credential_like(trimmed) or (
-                tok_count == 1 and _rest_is_line_end(text, pos + len(trimmed), line_end)
-            ):
-                flagged.append((pos, pos + len(trimmed)))
-        pos += len(raw)
-    if not flagged:
-        return None
-    if tok_count == 1 and flagged:
-        return flagged[0]
-    cred = [span for span in flagged if _word_is_credential_like(text[span[0] : span[1]])]
-    if cred:
-        return cred[0][0], cred[-1][1]
-    return None
+    return _flag_leftover_tokens(
+        text, i, line_end, window_end, single_eol=not assign_tail
+    )
 
 
 _EXCERPT_CAP = 240
@@ -1025,15 +1067,21 @@ def _collapse_spans(spans: list[tuple[int, int, str]]) -> list[tuple[int, int, s
 
 
 def _trim_trailing_delims(value: str) -> str:
-    """Drop a trailing quote/brace/bracket/comma that is not part of the value."""
-    while value and value[-1] in "\"',":
-        value = value[:-1]
-    if value.endswith("}") and "{" not in value:
-        value = value[:-1]
-    if value.endswith("]") and "[" not in value:
-        value = value[:-1]
-    if value.endswith(")") and "(" not in value:
-        value = value[:-1]
+    """Drop trailing quotes/braces/brackets/commas that are not part of the value."""
+    while value:
+        if value[-1] in "\"',":
+            value = value[:-1]
+            continue
+        if value.endswith("}") and "{" not in value:
+            value = value[:-1]
+            continue
+        if value.endswith("]") and "[" not in value:
+            value = value[:-1]
+            continue
+        if value.endswith(")") and "(" not in value:
+            value = value[:-1]
+            continue
+        break
     return value
 
 
@@ -1361,6 +1409,10 @@ def _collect_spans(
                 continue
             if leftover is not None:
                 end = leftover[1]
+            elif not quoted and _is_bare_placeholder_ish(token):
+                rest = _credential_like_line_rest(piece, end)
+                if rest is not None:
+                    end = rest[1]
             add(match.start(), end, "password_assignment")
         for match in PASSWORD_FLAG_RE.finditer(piece):
             token = match.group("uval")
