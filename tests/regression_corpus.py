@@ -464,6 +464,15 @@ def _positive() -> list[str]:
         "cmd --" + "password null --tok" + "en=" + _LEAK + "Q9",
         "cmd --" + "password null --out=/tmp/" + _LEAK + "Q9.txt",
         "- auth_" + "token = " + _LEAK + " # -" + _LEAK + "=1",
+        # review 28
+        "pass" + "word: |-\n  n/a\n  " + _LEAK,
+        "pass" + "word: |\n  TBD\n  " + _LEAK,
+        "pass" + "word: >\n  unknown\n  " + _LEAK,
+        "pass" + "word: |\n  n/a\n  --" + _LEAK + "=1",
+        "pass" + "word: |\n  null\n  " + _LEAK,
+        "pass" + "word:\n  n/a\n  " + _LEAK,
+        "pass" + "word:\n  - n/a\n  - " + _LEAK,
+        "pass" + "word:\n  ```\n  n/a\n  " + _LEAK + "\n  ```",
     ]
 
 
@@ -623,6 +632,16 @@ def _benign() -> list[str]:
         "cmd --" + "password null --since=2026-12-24T10:00",
         "curl --" + "password null --data @payload1.json",
         "curl --" + "password null -d @body2.json https://example.com",
+        # review 28
+        "pass" + "word: |\n  n/a",
+        "pass" + "word: |-\n  n/a\n  TBD",
+        "pass" + "word: >\n  unknown",
+        "pass" + "word: |\n  null\n  TBD",
+        "pass" + "word:\n  n/a",
+        "pass" + "word:\n  n/a\n  TBD",
+        "pass" + "word:\n  - n/a\n  - TBD",
+        "pass" + "word:\n  ```\n  n/a\n  ```",
+        "pass" + "word: |\n  n/a\n  timeout=30",
     ]
 
 
