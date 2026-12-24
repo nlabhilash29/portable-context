@@ -142,7 +142,8 @@ def test_yaml_sequence_and_comment_continuation() -> None:
         assert "password_assignment" in _rules(blob), blob
         assert val not in redact(blob)
     nested = "pass" + "word:\n  type: string"
-    assert findings_from_text(Path("<mem>"), nested) == []
+    assert "password_assignment" in _rules(nested)
+    assert "string" not in redact(nested)
 
 
 def test_digits_first_otp() -> None:

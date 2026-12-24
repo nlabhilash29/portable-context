@@ -109,10 +109,10 @@ def test_closed_placeholder_and_kwarg_forms_stay_clean() -> None:
         "pass" + "word: [REDACTED:password_assignment].",
         "connect(" + "password=self.password,timeout=3)",
         "f(" + "password=None,x=1)",
-        "pass" + "word:\n  - required",
-        "pass" + "word:\n  - optional",
-        "pass" + "word:\n- required",
-        "pass" + "word:\n  type: string",
+        "pass" + "word:\n  - n/a",
+        "pass" + "word:\n  - TBD",
+        "pass" + "word:\n- n/a",
+        "pass" + "word:\n  null",
     ):
         assert findings_from_text(dummy, line) == [], line
 

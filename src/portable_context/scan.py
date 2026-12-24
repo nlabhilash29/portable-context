@@ -302,23 +302,22 @@ PASSWORD_KEY_LINE_RE = re.compile(
             _ASSIGN_QUOT,
             r")?",
             r"(?:",
-            r"[ \t]{0,10}(?::=|:)[ \t]{0,10}(?P<block>[|>][-+]?)?",
+            r"[ \t]{0,10}(?::=|:)[ \t]{0,10}(?P<block>[|>](?:[1-9][0-9]?[-+]?|[-+][1-9]?[0-9]?|[-+])?)?",
             r"|[ \t]{0,10}(?P<eq>==|=)[ \t]{0,10}",
             r")",
             r"[ \t]{0,10}(?:\\[ \t]*)?\r?$",
         ]
     )
 )
-_SEQ_ITEM_RE = re.compile(r"^([ \t]*)-[ \t]+(\S.*)$")
-_DASH_ONLY_RE = re.compile(r"^([ \t]*)-[ \t]*$")
-_FENCE_OPEN_RE = re.compile(r"^([ \t]*)([`~]{3,})")
 # No ^: match(text, pos, endpos) already anchors at pos. Slicing the rest of a
 # 200 KB line here would be quadratic.
 _ASSIGN_TAIL_RE = re.compile(
     r"(?:\"[A-Za-z0-9_.-]+\"|'[A-Za-z0-9_.-]+'|[A-Za-z_][A-Za-z0-9_]*)\s*[:=]"
 )
 _MAPPING_CHILD_RE = re.compile(r"[A-Za-z_][\w-]*[ \t]*:")
-_BLOCK_INDICATOR_RE = re.compile(r"^[|>][-+]?$")
+_BLOCK_INDICATOR_RE = re.compile(
+    r"^[|>](?:[1-9][0-9]?[-+]?|[-+][1-9]?[0-9]?|[-+])?$"
+)
 URL_USERINFO_RE = re.compile(
     r"(?i)\b[a-z][a-z0-9+.-]*://[^:@/\s'\"]*:(?P<pass>[^@/\s'\"]+)@"
 )
@@ -1273,8 +1272,9 @@ def _card_spans(piece: str) -> list[tuple[int, int]]:
         parts: list[str] = []
         chosen_end: int | None = None
         prev_end = start_g.start()
-        for group in groups[i:]:
-            if group is not start_g:
+        for j in range(i, len(groups)):
+            group = groups[j]
+            if j != i:
                 if in_date(group, date_i):
                     break
                 gap = piece[prev_end : group.start()]
@@ -1326,27 +1326,6 @@ def _password_token(match: re.Match[str], text: str | None = None) -> tuple[str,
     return "", False, end
 
 
-def _more_indented_body(
-    text: str, start: int, min_indent: int
-) -> tuple[str | None, int | None]:
-    """First value and end of lines indented past *min_indent*."""
-    first_val: str | None = None
-    last_end: int | None = None
-    for ls, line, next_pos in _iter_phys_lines(text, start):
-        stripped = line.strip()
-        if not stripped:
-            if last_end is not None:
-                last_end = next_pos
-            continue
-        indent = len(line) - len(line.lstrip(" \t"))
-        if indent <= min_indent:
-            break
-        if first_val is None:
-            first_val = stripped
-        last_end = ls + len(line.rstrip("\r"))
-    return first_val, last_end
-
-
 def _iter_phys_lines(text: str, start: int):
     pos = start
     n = len(text)
@@ -1362,321 +1341,160 @@ def _iter_phys_lines(text: str, start: int):
         pos = nl + 1
 
 
-def _first_cred_offset(text: str, start: int, end: int) -> int | None:
-    """Start of the first physical line in ``[start, end)`` with leftover creds."""
-    if start >= end:
-        return None
-    for ls, line, _next_pos in _iter_phys_lines(text, start):
-        if ls >= end:
-            break
-        stripped = line.strip()
-        if not stripped:
-            continue
-        le = min(ls + len(line.rstrip("\r")), end)
-        if ls < le and _line_cred_starts(text, ls, le):
-            return ls
-    return None
-
-
 def _is_fence_mark(value: str) -> bool:
     """True for a line that is only backticks or tildes (``` / ~~~)."""
     s = value.strip().strip("'\"")
     return len(s) >= 3 and set(s) <= {"`", "~"}
 
 
-def _maybe_multiline_body_span(
-    match_start: int,
-    first_val: str,
-    body_lo: int,
-    body_hi: int,
-    text: str,
-    *,
-    fullkey: str,
-    sep: str,
-) -> tuple[int, int] | None:
-    """Live first line: key through body. Placeholder first: leftover through body end."""
-    if body_hi <= body_lo or not first_val:
-        return None
-    if not _is_skipped_password_value(
-        first_val, fullkey=fullkey, quoted=False, sep=sep
+def _is_seq_item_line(stripped: str) -> bool:
+    return stripped == "-" or stripped.startswith("- ") or stripped.startswith("-\t")
+
+
+def _body_line_core(stripped: str) -> str:
+    """Seq dash is structure; placeholder checks use the item value."""
+    if stripped == "-":
+        return ""
+    if stripped.startswith("- ") or stripped.startswith("-\t"):
+        return stripped[1:].strip()
+    return stripped
+
+
+def _is_body_placeholder_or_fence(value: str) -> bool:
+    """Bare/quoted placeholders and fence markers; not schema or leftover-shape."""
+    if not value or _is_fence_mark(value):
+        return True
+    if _is_placeholder_secret(value) or _is_bare_placeholder_ish(value):
+        return True
+    inner = _strip_markup(value.strip().strip("'\""))
+    if not inner:
+        return True
+    if inner.lower() in _BARE_PLACEHOLDER_ISH:
+        return True
+    core = inner.rstrip(" \t|;.")
+    if (
+        inner.lower() in YAML_JSON_LITERALS
+        or core.lower() in YAML_JSON_LITERALS
+        or inner in {"[]", "{}", "~"}
     ):
-        return match_start, body_hi
-    cred_at = _first_cred_offset(text, body_lo, body_hi)
-    if cred_at is None:
-        return None
-    return cred_at, body_hi
+        return True
+    return False
+
+
+class _OpenBody:
+    __slots__ = ("key_indent", "started", "first_live", "last_end", "fence_mark", "continued")
+
+    def __init__(self, key_indent: int, *, continued: bool = False) -> None:
+        self.key_indent = key_indent
+        self.started = False
+        self.first_live: int | None = None
+        self.last_end: int | None = None
+        self.fence_mark: str | None = None
+        self.continued = continued
+
+
+def _add_body_line(item: _OpenBody, ls: int, le: int, stripped: str) -> None:
+    item.started = True
+    item.last_end = le
+    core = _body_line_core(stripped)
+    if item.fence_mark:
+        if (
+            _is_fence_mark(core)
+            and core[0] == item.fence_mark[0]
+            and len(core) >= len(item.fence_mark)
+        ):
+            item.fence_mark = None
+        elif not _is_body_placeholder_or_fence(core) and item.first_live is None:
+            item.first_live = ls
+        return
+    if _is_fence_mark(core):
+        item.fence_mark = core
+        return
+    if not _is_body_placeholder_or_fence(core):
+        if item.first_live is None:
+            item.first_live = ls
+
+
+def _close_body(
+    item: _OpenBody,
+    stack: list[_OpenBody],
+    spans: list[tuple[int, int, str]],
+) -> None:
+    if stack:
+        parent = stack[-1]
+        if item.last_end is not None:
+            parent.last_end = (
+                item.last_end
+                if parent.last_end is None
+                else max(parent.last_end, item.last_end)
+            )
+        if parent.first_live is None:
+            parent.first_live = item.first_live
+        if item.started:
+            parent.started = True
+    if (
+        item.first_live is not None
+        and item.last_end is not None
+        and item.first_live < item.last_end
+    ):
+        spans.append((item.first_live, item.last_end, "password_assignment"))
 
 
 def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
-    """Next-line values, YAML block scalars, same-indent sequences, comment skips."""
+    """One indent walk: body is more-indented lines (seq items at key indent too)."""
+    recs: list[tuple[int, int, int, int, str]] = []
+    for ls, line, nxt in _iter_phys_lines(text, 0):
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip(" \t")) if line else 0
+        le = ls + len(line.rstrip("\r"))
+        recs.append((ls, le, nxt, indent, stripped))
+
+    stack: list[_OpenBody] = []
     spans: list[tuple[int, int, str]] = []
-    for match in PASSWORD_KEY_LINE_RE.finditer(text):
-        line_start = text.rfind("\n", 0, match.start()) + 1
-        if _PY_CTRL_LINE.match(text[line_start : match.end()]):
-            continue
-        fullkey = match.group("fullkey")
-        key_indent = match.group("indent") or ""
-        is_eq = match.groupdict().get("eq") is not None
-        continued = text[line_start:match.end()].rstrip().endswith("\\")
-        sep = "=" if is_eq else ":"
-        block = match.groupdict().get("block")
-        body_at = match.end()
-        if body_at < len(text) and text[body_at] == "\r":
-            body_at += 1
-        if body_at < len(text) and text[body_at] == "\n":
-            body_at += 1
-        if block:
-            first_val, last_end = _more_indented_body(text, body_at, len(key_indent))
-            if last_end is None or first_val is None:
-                continue
-            found = _maybe_multiline_body_span(
-                match.start(),
-                first_val,
-                body_at,
-                last_end,
-                text,
-                fullkey=fullkey,
-                sep=sep,
-            )
-            if found is not None:
-                spans.append((*found, "password_assignment"))
-            continue
-        for ls, line, next_pos in _iter_phys_lines(text, body_at):
-            stripped = line.strip()
-            if continued:
-                if not stripped or not _looks_like_continued_value(stripped):
+    for ls, le, nxt, indent, stripped in recs:
+        while stack:
+            top = stack[-1]
+            if top.fence_mark:
+                if not stripped:
+                    top.last_end = nxt
                     break
-                line_end = ls + len(line.rstrip("\r"))
-                if not _is_skipped_password_value(
-                    stripped, fullkey=fullkey, quoted=False, sep=sep
-                ):
-                    spans.append((match.start(), line_end, "password_assignment"))
-                    break
-                body_hi = line_end
-                for ls2, line2, _next2 in _iter_phys_lines(text, next_pos):
-                    st2 = line2.strip()
-                    if not st2 or not _looks_like_continued_value(st2):
-                        break
-                    body_hi = ls2 + len(line2.rstrip("\r"))
-                cred_at = _first_cred_offset(text, ls, body_hi)
-                if cred_at is not None:
-                    spans.append((cred_at, body_hi, "password_assignment"))
+                _add_body_line(top, ls, le, stripped)
                 break
             if not stripped:
-                continue
-            lead_here = len(line) - len(line.lstrip(" \t"))
-            if stripped.startswith("#") and lead_here <= len(key_indent):
-                continue
-            fence = _FENCE_OPEN_RE.match(line)
-            if fence:
-                mark = fence.group(2)[0]
-                mark_len = len(fence.group(2))
-                first_val: str | None = None
-                last_end = next_pos
-                for _ls2, line2, next2 in _iter_phys_lines(text, next_pos):
-                    st2 = line2.strip()
-                    if len(st2) >= mark_len and set(st2) <= {mark}:
-                        last_end = _ls2 + len(line2.rstrip("\r"))
-                        break
-                    if st2 and first_val is None:
-                        first_val = st2
-                    last_end = next2
-                if first_val:
-                    found = _maybe_multiline_body_span(
-                        match.start(),
-                        first_val,
-                        next_pos,
-                        last_end,
-                        text,
-                        fullkey=fullkey,
-                        sep=sep,
-                    )
-                    if found is not None:
-                        spans.append((*found, "password_assignment"))
+                if top.started:
+                    top.last_end = nxt
                 break
-            seq = _SEQ_ITEM_RE.match(line)
-            if seq:
-                seq_indent, raw_val = seq.group(1), seq.group(2).strip()
-                if len(seq_indent) < len(key_indent):
-                    break
-                if _BLOCK_INDICATOR_RE.fullmatch(raw_val):
-                    first_val, last_end = _more_indented_body(
-                        text, next_pos, len(seq_indent)
-                    )
-                    if first_val and last_end:
-                        found = _maybe_multiline_body_span(
-                            match.start(),
-                            first_val,
-                            next_pos,
-                            last_end,
-                            text,
-                            fullkey=fullkey,
-                            sep=sep,
-                        )
-                        if found is not None:
-                            spans.append((*found, "password_assignment"))
-                    break
-                items = [(ls, raw_val, ls + len(line.rstrip("\r")))]
-                for ls2, line2, _next2 in _iter_phys_lines(text, next_pos):
-                    st2 = line2.strip()
-                    if not st2:
-                        continue
-                    seq2 = _SEQ_ITEM_RE.match(line2)
-                    if not seq2 or len(seq2.group(1)) < len(key_indent):
-                        lead2 = len(line2) - len(line2.lstrip(" \t"))
-                        if st2.startswith("#") and lead2 <= len(key_indent):
-                            continue
-                        break
-                    raw2 = seq2.group(2).strip()
-                    if _BLOCK_INDICATOR_RE.fullmatch(raw2):
-                        break
-                    items.append((ls2, raw2, ls2 + len(line2.rstrip("\r"))))
-                first_raw = items[0][1]
-                seq_end = items[-1][2]
-                if _is_fence_mark(first_raw):
-                    spans.append((match.start(), seq_end, "password_assignment"))
-                elif not _is_skipped_password_value(
-                    first_raw, fullkey=fullkey, quoted=False, sep=sep
-                ):
-                    spans.append(
-                        (match.start(), items[0][2], "password_assignment")
-                    )
-                else:
-                    cred_at = _first_cred_offset(text, items[0][0], seq_end)
-                    if cred_at is not None:
-                        spans.append((cred_at, seq_end, "password_assignment"))
+            is_hash = stripped.startswith("#")
+            if indent > top.key_indent:
+                _add_body_line(top, ls, le, stripped)
                 break
-            dash = _DASH_ONLY_RE.match(line)
-            if dash:
-                dash_indent = dash.group(1)
-                skipped_any = False
-                for ls2, line2, next2 in _iter_phys_lines(text, next_pos):
-                    st2 = line2.strip()
-                    if not st2:
-                        continue
-                    ind2 = len(line2) - len(line2.lstrip(" \t"))
-                    if ind2 <= len(dash_indent):
-                        break
-                    if _DASH_ONLY_RE.match(line2):
-                        continue
-                    nested = _SEQ_ITEM_RE.match(line2)
-                    if nested and _BLOCK_INDICATOR_RE.fullmatch(nested.group(2).strip()):
-                        first_val, last_end = _more_indented_body(
-                            text, next2, ind2
-                        )
-                        if first_val and last_end:
-                            found = _maybe_multiline_body_span(
-                                match.start(),
-                                first_val,
-                                next2,
-                                last_end,
-                                text,
-                                fullkey=fullkey,
-                                sep=sep,
-                            )
-                            if found is not None:
-                                spans.append((*found, "password_assignment"))
-                        break
-                    if _BLOCK_INDICATOR_RE.fullmatch(st2):
-                        first_val, last_end = _more_indented_body(
-                            text, next2, ind2
-                        )
-                        if first_val and last_end:
-                            found = _maybe_multiline_body_span(
-                                match.start(),
-                                first_val,
-                                next2,
-                                last_end,
-                                text,
-                                fullkey=fullkey,
-                                sep=sep,
-                            )
-                            if found is not None:
-                                spans.append((*found, "password_assignment"))
-                        break
-                    if _is_skipped_password_value(
-                        st2, fullkey=fullkey, quoted=False, sep=sep
-                    ):
-                        skipped_any = True
-                        continue
-                    line_end = ls2 + len(line2.rstrip("\r"))
-                    if skipped_any:
-                        body_hi = line_end
-                        for ls3, line3, _next3 in _iter_phys_lines(text, next2):
-                            st3 = line3.strip()
-                            if not st3:
-                                continue
-                            if len(line3) - len(line3.lstrip(" \t")) <= len(dash_indent):
-                                break
-                            body_hi = ls3 + len(line3.rstrip("\r"))
-                        cred_at = _first_cred_offset(text, ls2, body_hi)
-                        if cred_at is not None:
-                            spans.append((cred_at, body_hi, "password_assignment"))
-                    else:
-                        spans.append((match.start(), line_end, "password_assignment"))
-                    break
+            if is_hash:
+                if top.started:
+                    _add_body_line(top, ls, le, stripped)
                 break
-            lead = len(line) - len(line.lstrip(" \t"))
-            rest = line.lstrip(" \t")
-            if is_eq:
-                line_end = ls + len(line.rstrip("\r"))
-                if not _is_skipped_password_value(
-                    stripped, fullkey=fullkey, quoted=False, sep=sep
-                ):
-                    spans.append((match.start(), line_end, "password_assignment"))
-                    break
-                body_hi = line_end
-                for ls2, line2, _next2 in _iter_phys_lines(text, next_pos):
-                    st2 = line2.strip()
-                    if not st2:
-                        continue
-                    lead2 = len(line2) - len(line2.lstrip(" \t"))
-                    if lead2 <= len(key_indent):
-                        break
-                    body_hi = ls2 + len(line2.rstrip("\r"))
-                cred_at = _first_cred_offset(text, ls, body_hi)
-                if cred_at is not None:
-                    spans.append((cred_at, body_hi, "password_assignment"))
-                break
-            if lead <= len(key_indent):
-                break
-            if _MAPPING_CHILD_RE.match(rest):
-                break
-            line_end = ls + len(line.rstrip("\r"))
-            if _is_fence_mark(stripped) or not _is_skipped_password_value(
-                stripped, fullkey=fullkey, quoted=False, sep=sep
+            if indent == top.key_indent and (
+                _is_seq_item_line(stripped)
+                or (
+                    top.continued
+                    and _looks_like_continued_value(stripped)
+                )
+                or _is_fence_mark(_body_line_core(stripped))
             ):
-                body_hi = line_end
-                if _is_fence_mark(stripped):
-                    for ls2, line2, _next2 in _iter_phys_lines(text, next_pos):
-                        st2 = line2.strip()
-                        if not st2:
-                            continue
-                        lead2 = len(line2) - len(line2.lstrip(" \t"))
-                        if lead2 <= len(key_indent):
-                            break
-                        rest2 = line2.lstrip(" \t")
-                        if _MAPPING_CHILD_RE.match(rest2):
-                            break
-                        body_hi = ls2 + len(line2.rstrip("\r"))
-                spans.append((match.start(), body_hi, "password_assignment"))
+                _add_body_line(top, ls, le, stripped)
                 break
-            body_hi = line_end
-            for ls2, line2, _next2 in _iter_phys_lines(text, next_pos):
-                st2 = line2.strip()
-                if not st2:
-                    continue
-                lead2 = len(line2) - len(line2.lstrip(" \t"))
-                if lead2 <= len(key_indent):
-                    break
-                rest2 = line2.lstrip(" \t")
-                if _MAPPING_CHILD_RE.match(rest2):
-                    break
-                body_hi = ls2 + len(line2.rstrip("\r"))
-            cred_at = _first_cred_offset(text, ls, body_hi)
-            if cred_at is not None:
-                spans.append((cred_at, body_hi, "password_assignment"))
-            break
+            _close_body(stack.pop(), stack, spans)
+        if stack and stack[-1].fence_mark:
+            continue
+        if stripped and PASSWORD_KEY_LINE_RE.search(stripped) is not None:
+            if _PY_CTRL_LINE.match(text[ls:le]) is None:
+                stack.append(
+                    _OpenBody(
+                        indent,
+                        continued=text[ls:le].rstrip().endswith("\\"),
+                    )
+                )
+    while stack:
+        _close_body(stack.pop(), stack, spans)
     return spans
 
 
@@ -1726,6 +1544,10 @@ def _collect_spans(
     def window_cuts_match(match: re.Match[str]) -> bool:
         """True when this window ends before the value (or its closer) does."""
         if phys_line_end is None:
+            return False
+        # A match that ends at the piece edge is a cut only when this piece
+        # does not already include the rest of the physical line.
+        if phys_off + len(piece) >= phys_line_end:
             return False
         if match.end() >= len(piece):
             return True
@@ -1864,6 +1686,44 @@ def _iter_line_windows(line: str) -> list[tuple[int, str]]:
     return out
 
 
+def _lstrip_line_view(text: str) -> tuple[str, list[int]]:
+    """Drop line-leading spaces/tabs so indent-heavy YAML stays linear.
+
+    Nested indent-prefixed block-scalar keys are quadratic in characters; the
+    secret-shaped content is one short line each. Map stripped indexes back.
+    """
+    parts: list[str] = []
+    orig_map: list[int] = []
+    i = 0
+    n = len(text)
+    at_bol = True
+    while i < n:
+        if at_bol:
+            while i < n and text[i] in " \t":
+                i += 1
+            at_bol = False
+            if i >= n:
+                break
+        orig_map.append(i)
+        parts.append(text[i])
+        at_bol = text[i] == "\n"
+        i += 1
+    orig_map.append(i)
+    return "".join(parts), orig_map
+
+
+def _map_stripped_spans(
+    spans: list[tuple[int, int, str]], orig_map: list[int]
+) -> list[tuple[int, int, str]]:
+    last = len(orig_map) - 1
+    out: list[tuple[int, int, str]] = []
+    for start, end, rule in spans:
+        if start < 0 or end > last:
+            continue
+        out.append((orig_map[start], orig_map[end], rule))
+    return out
+
+
 def _json_ws_view(text: str) -> tuple[str, list[int]] | None:
     """Unescape JSON ``\\n`` / ``\\r`` / ``\\t`` and map unescaped indexes to original."""
     if "\\n" not in text and "\\r" not in text and "\\t" not in text:
@@ -1889,19 +1749,24 @@ def _json_ws_view(text: str) -> tuple[str, list[int]] | None:
 def _sensitive_one(
     text: str, extra: list[re.Pattern[str]]
 ) -> list[tuple[int, int, str]]:
-    # UUID/hex skip spans once per view (not per match).
-    uuid_hex = _uuid_hex_spans(text)
-    lines = text.splitlines(keepends=True)
-    if not any(len(line) > LINE_SCAN_LIMIT for line in lines):
-        return _collect_spans(text, extra=extra, uuid_hex=uuid_hex, origin=0, mode="all")
-    # Always run multi-line rules on the full text; window only oversized lines
-    # for single-line rules.
-    spans = _collect_spans(text, extra=extra, uuid_hex=uuid_hex, origin=0, mode="multi")
+    # Walker needs original indents. Single-line / labeled rules run on a
+    # left-stripped view so nested block-scalar keys stay linear and labeled
+    # rules can still see one or two newlines (OTP / next-line assign).
+    spans = _collect_spans(text, extra=extra, uuid_hex=[], origin=0, mode="multi")
+    stripped, orig_map = _lstrip_line_view(text)
+    uuid_hex_s = _uuid_hex_spans(stripped)
+    lines = stripped.splitlines(keepends=True)
+    max_len = max((len(line) for line in lines), default=0)
+    if max_len <= LINE_SCAN_LIMIT:
+        raw = _collect_spans(
+            stripped, extra=extra, uuid_hex=uuid_hex_s, origin=0, mode="single"
+        )
+        spans.extend(_map_stripped_spans(raw, orig_map))
+        return spans
     pos = 0
     for line in lines:
-        # Leftover cred starts and line_end use the whole physical line even
-        # when single-line rules are windowed.
         phys_end = _phys_line_end(line, 0)
+        windowed = len(line) > LINE_SCAN_LIMIT
         phys_creds = (
             _line_cred_starts(line, 0, phys_end)
             if (
@@ -1911,18 +1776,17 @@ def _sensitive_one(
             else None
         )
         for local, chunk in _iter_line_windows(line):
-            spans.extend(
-                _collect_spans(
-                    chunk,
-                    extra=extra,
-                    uuid_hex=uuid_hex,
-                    origin=pos + local,
-                    mode="single",
-                    phys_cred_starts=phys_creds,
-                    phys_off=local,
-                    phys_line_end=phys_end,
-                )
+            raw = _collect_spans(
+                chunk,
+                extra=extra,
+                uuid_hex=uuid_hex_s,
+                origin=pos + local,
+                mode="single",
+                phys_cred_starts=phys_creds,
+                phys_off=local,
+                phys_line_end=phys_end if windowed else None,
             )
+            spans.extend(_map_stripped_spans(raw, orig_map))
         pos += len(line)
     return spans
 

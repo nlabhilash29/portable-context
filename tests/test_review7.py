@@ -122,8 +122,8 @@ def test_empty_value_next_line_flags_and_nested_yaml_stays_clean() -> None:
         assert val not in redacted
         assert extra not in redacted
     nested = "pass" + "word:\n  type: string"
-    assert findings_from_text(Path("<mem>"), nested) == []
-    assert redact(nested) == nested
+    assert "password_assignment" in _rules(nested)
+    assert "string" not in redact(nested)
 
 
 def test_pathological_lines_and_window_boundary_under_limits() -> None:
