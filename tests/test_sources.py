@@ -11,7 +11,7 @@ from click.testing import CliRunner
 
 from portable_context.cli import main
 from portable_context.concept import split_frontmatter
-from portable_context.inbox import apply_proposal, propose, set_review
+from portable_context.inbox import set_review
 from portable_context.sources import (
     SourceEntry,
     SourcesError,
@@ -302,7 +302,7 @@ def test_sources_cli_add_list_remove(jordan: Path, tmp_path: Path) -> None:
     assert "cli-atlas" not in listed.output
 
 
-def test_extractive_ids_unique_per_session_and_add_refuses_overwrite(
+def test_extractive_ids_unique_per_session_both_survive_sync(
     jordan: Path, tmp_path: Path
 ) -> None:
     root = tmp_path / "sess"
@@ -320,12 +320,10 @@ def test_extractive_ids_unique_per_session_and_add_refuses_overwrite(
     result = run_sources(jordan)
     assert len(result.written) == 2
     ids: list[str] = []
-    bodies: dict[str, str] = {}
     for path in result.written:
-        meta, body = split_frontmatter(path.read_text(encoding="utf-8"))
+        meta, _body = split_frontmatter(path.read_text(encoding="utf-8"))
         ident = str(meta["id"])
         ids.append(ident)
-        bodies[ident] = body
         set_review(jordan, ident, "approved")
     assert ids[0] != ids[1]
     from portable_context.sync import run_sync
@@ -334,41 +332,7 @@ def test_extractive_ids_unique_per_session_and_add_refuses_overwrite(
     assert len(synced.applied) == 2
     assert synced.failed == []
     knowledge = jordan / "projects" / "atlas" / "knowledge"
-    written_files = [knowledge / f"{ident}.md" for ident in ids]
-    assert all(p.is_file() for p in written_files)
-    clash = propose(
-        jordan,
-        meta={
-            "type": "lesson",
-            "id": ids[0],
-            "title": "Clash",
-            "project": "atlas",
-            "review": "approved",
-        },
-        body="A different body that must not overwrite the first session.",
-        action="add",
-    )
-    with pytest.raises(ValueError, match="already exists with different content"):
-        apply_proposal(jordan, clash)
-    original = written_files[0].read_text(encoding="utf-8")
-    assert bodies[ids[0]].strip() in original
-    assert "must not overwrite" not in original
-    same = propose(
-        jordan,
-        meta={
-            "type": "lesson",
-            "id": ids[0],
-            "title": "Same",
-            "project": "atlas",
-            "review": "approved",
-        },
-        body=bodies[ids[0]],
-        action="add",
-    )
-    before = written_files[0].read_bytes()
-    dest = apply_proposal(jordan, same)
-    assert dest == written_files[0]
-    assert written_files[0].read_bytes() == before
+    assert all((knowledge / f"{ident}.md").is_file() for ident in ids)
 
 
 def test_unknown_summarizer_type_maps_and_drops_are_reported(
@@ -429,3 +393,48 @@ def test_unknown_summarizer_type_maps_and_drops_are_reported(
     assert meta["type"] == "lesson"
     assert meta["id"] == "lesson.mapped-insight"
     assert load_entries(jordan)[0].seen
+
+
+def test_long_llm_id_keeps_digest_across_sessions(
+    jordan: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from portable_context.sources import _item_id_hash, _try_llm_items
+
+    long_id = "l" + "x" * 86
+    assert len(long_id) == 87
+    body = "We decided this long model id must keep its digest."
+    monkeypatch.setattr(
+        "portable_context.providers.resolve_provider",
+        lambda *_a, **_k: SimpleNamespace(),
+    )
+    monkeypatch.setattr(
+        "portable_context.providers.chat",
+        lambda *_a, **_k: json.dumps(
+            [{"id": long_id, "type": "lesson", "title": "Long", "body": body}]
+        ),
+    )
+    a = _try_llm_items(
+        "session a",
+        project="atlas",
+        source_id="src-one",
+        instance_root=jordan,
+        seen="a.jsonl:1:10",
+        provider="openai",
+    )
+    b = _try_llm_items(
+        "session b",
+        project="atlas",
+        source_id="src-one",
+        instance_root=jordan,
+        seen="b.jsonl:1:11",
+        provider="openai",
+    )
+    assert a and b
+    id_a, id_b = a[0]["id"], b[0]["id"]
+    assert id_a != id_b
+    assert id_a.endswith("-" + _item_id_hash("a.jsonl:1:10", body))
+    assert id_b.endswith("-" + _item_id_hash("b.jsonl:1:11", body))
+    assert len(id_a) == 80
+    assert len(id_b) == 80

@@ -145,8 +145,7 @@ def distill_path(
                 propose_body = body
             if "core" in item:
                 meta["core"] = bool(item.get("core"))
-            action = "add" if existing is None else "update"
-            errs = validate_frontmatter({**meta, "action": action, "harness": "distill"}, inbox=True)
+            errs = validate_frontmatter({**meta, "action": "add", "harness": "distill"}, inbox=True)
             if errs:
                 print(
                     f"distill: skipping invalid item {ident!r}: " + "; ".join(errs),
@@ -160,7 +159,7 @@ def distill_path(
                     body=propose_body,
                     harness="distill",
                     session_id=safe_name,
-                    action=action,
+                    action="add",
                 )
             )
     return written

@@ -193,7 +193,7 @@ def test_cli_add_existing_empty_body_keeps_body(jordan: Path) -> None:
             "--title",
             "CLI add title",
             "--action",
-            "update",
+            "add",
             "--body",
             "",
         ],
@@ -319,7 +319,7 @@ def test_permalink_derived_only_for_new_concepts(jordan: Path) -> None:
         jordan,
         meta={"type": "fact", "id": "fact.hand-permalink", "title": "Updated"},
         body="New body.\n",
-        action="update",
+        action="add",
     )
     pmeta, _ = split_frontmatter(proposal.read_text(encoding="utf-8"))
     assert "permalink" not in pmeta

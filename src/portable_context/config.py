@@ -928,13 +928,29 @@ def patch_yaml_section_scalars(text: str, section: str, updates: dict[str, Any])
             start = i
             break
     if start is None:
+        for raw in reversed(lines):
+            s = raw.strip()
+            if not s or s.startswith("#"):
+                continue
+            if s == "...":
+                raise ConfigError(
+                    f"cannot safely update {section}: unusual layout; "
+                    "edit context.yaml by hand"
+                )
+            break
         suffix = "" if (not text or text.endswith("\n")) else "\n"
         appended = [f"{section}:\n"]
         appended.extend(
             f"  {name}: {_format_yaml_scalar(value)}\n" for name, value in updates.items()
         )
         new_text = text + suffix + "".join(appended)
-        loaded = yaml.safe_load(new_text)
+        try:
+            loaded = yaml.safe_load(new_text)
+        except yaml.YAMLError as exc:
+            raise ConfigError(
+                f"cannot safely update {section}: unusual layout; "
+                "edit context.yaml by hand"
+            ) from exc
         if not isinstance(loaded, dict) or not isinstance(loaded.get(section), dict):
             raise ConfigError(
                 f"cannot safely update {section}: unusual layout; edit context.yaml by hand"

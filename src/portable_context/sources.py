@@ -463,6 +463,16 @@ def _item_id_hash(seen: str, body: str) -> str:
     return hashlib.sha256(blob).hexdigest()[:10]
 
 
+def _with_item_digest(base: str, *, seen: str, body: str) -> str:
+    """Keep a 10-char digest after truncating ``base`` to at most 69 characters."""
+    digest = _item_id_hash(seen, body)
+    ident = re.sub(r"[^a-z0-9._-]+", "-", (base or "").lower()).strip(".-")[:69]
+    ident = ident.rstrip("-.")
+    if not ident:
+        ident = "lesson.sources"
+    return f"{ident}-{digest}"
+
+
 def _coerce_summarizer_type(raw: Any) -> str:
     name = str(raw or "").strip()
     if name in INBOX_ITEM_TYPES:
@@ -568,11 +578,11 @@ def _try_llm_items(
     out: list[dict[str, Any]] = []
     for item in items:
         body = str(item.get("body") or "")
-        digest = _item_id_hash(seen, body)
-        ident = str(item.get("id") or f"lesson.sources-{source_id[:8]}")
-        ident = re.sub(r"[^a-z0-9._-]+", "-", ident.lower()).strip(".-")
-        ident = f"{ident}-{digest}"
-        ident = ident.strip(".-")[:80]
+        ident = _with_item_digest(
+            str(item.get("id") or f"lesson.sources-{source_id[:8]}"),
+            seen=seen,
+            body=body,
+        )
         if not re.match(r"^[a-z][a-z0-9._-]*$", ident):
             continue
         out.append(
