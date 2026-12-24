@@ -6,6 +6,7 @@ import fnmatch
 import os
 import re
 import shutil
+import sys
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -57,6 +58,8 @@ WORKDIR_HARNESSES = ("cursor", "claude-code", "codex", "gemini")
 NATIVE_HARNESSES = ("claude-project", "chatgpt-project", "grok", "grok-bot")
 PULL_HARNESSES = WORKDIR_HARNESSES + NATIVE_HARNESSES
 PCTX_DEST_HEADER = "# Portable Context — "
+PCTX_PRIVATE_HEADER = "# PRIVATE (do not commit or share)"
+PCTX_PRIVATE_GITIGNORE = "*\n"
 SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 SLUG_RE = re.compile(SLUG_PATTERN)
 
@@ -164,32 +167,62 @@ _SYMLINK_WALK_SKIP = {
 }
 
 
+def _walk_onerror(err: OSError) -> None:
+    """Fail closed when a directory cannot be listed."""
+    target = getattr(err, "filename", None) or err
+    raise BundleError(f"refusing to operate: cannot list directory {target}") from err
+
+
+def _is_symlink_or_raise(path: Path) -> bool:
+    try:
+        return path.is_symlink()
+    except OSError as exc:
+        raise BundleError(f"refusing to operate: cannot stat {path}") from exc
+
+
 def collect_symlinks(root: Path) -> list[Path]:
     """Every symlink under ``root`` (does not follow symlink directories)."""
     root = Path(root)
     found: list[Path] = []
-    if not root.exists():
-        return found
-    if root.is_symlink():
-        return [root]
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    try:
+        if not root.exists():
+            return found
+        if root.is_symlink():
+            return [root]
+    except OSError as exc:
+        raise BundleError(f"refusing to operate: cannot stat {root}") from exc
+    for dirpath, dirnames, filenames in os.walk(
+        root, followlinks=False, onerror=_walk_onerror
+    ):
         base = Path(dirpath)
-        dirnames[:] = [
-            d
-            for d in dirnames
-            if d not in _SYMLINK_WALK_SKIP and not (base / d).is_symlink()
-        ]
+        kept: list[str] = []
+        for name in dirnames:
+            if name in _SYMLINK_WALK_SKIP:
+                continue
+            child = base / name
+            if _is_symlink_or_raise(child):
+                found.append(child)
+                continue
+            kept.append(name)
+        dirnames[:] = kept
         try:
             names = list(Path(dirpath).iterdir())
-        except OSError:
-            continue
+        except OSError as exc:
+            raise BundleError(
+                f"refusing to operate: cannot list directory {dirpath}"
+            ) from exc
         for path in names:
-            try:
-                if path.is_symlink():
-                    found.append(path)
-            except OSError:
-                continue
-    return found
+            if _is_symlink_or_raise(path):
+                found.append(path)
+    # unique preserve order
+    seen: set[str] = set()
+    out: list[Path] = []
+    for path in found:
+        key = str(path)
+        if key not in seen:
+            seen.add(key)
+            out.append(path)
+    return out
 
 
 def _symlinks_along(base: Path, target: Path) -> list[Path]:
@@ -227,8 +260,8 @@ def _symlink_components(path: Path) -> list[Path]:
         try:
             if current.is_symlink():
                 found.append(current)
-        except OSError:
-            pass
+        except OSError as exc:
+            raise BundleError(f"refusing to operate: cannot stat {current}") from exc
         parent = current.parent
         if parent == current:
             break
@@ -241,9 +274,14 @@ def collect_dest_symlinks(dest: Path) -> list[Path]:
     dest = Path(dest).expanduser()
     found: list[Path] = []
     found.extend(_symlink_components(dest))
-    if dest.is_symlink():
+    try:
+        dest_is_link = dest.is_symlink()
+        dest_is_dir = dest.exists() and dest.is_dir()
+    except OSError as exc:
+        raise BundleError(f"refusing to operate: cannot stat {dest}") from exc
+    if dest_is_link:
         return found
-    if dest.exists() and dest.is_dir():
+    if dest_is_dir:
         found.extend(collect_symlinks(dest))
     for rel in (
         "AGENTS.md",
@@ -295,6 +333,434 @@ def refuse_symlinks(
         raise BundleError(
             "refusing to operate: symlink(s) in instance or write targets:\n" + listing
         )
+
+
+_GIT_ENV_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
+_WIN_DRIVE_DEST = re.compile(r"^[A-Za-z]:[\\/]")
+_URL_SCHEME_DEST = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:(?:/|//)")
+
+
+def refuse_nonlocal_dest_string(raw: str) -> None:
+    """Refuse URL dests from the raw ``--dest`` string, before ``Path()`` collapses them."""
+    text = str(raw).strip()
+    if _WIN_DRIVE_DEST.match(text):
+        return
+    if _URL_SCHEME_DEST.match(text) or text.startswith("git@"):
+        raise BundleError(
+            f"--allow-private requires a local --dest path; refusing {text!r}"
+        )
+
+
+def _require_local_dest(dest: Path | str) -> None:
+    refuse_nonlocal_dest_string(str(dest))
+
+
+def refuse_git_env() -> None:
+    """Fail closed: do not guess a work tree from GIT_* environment variables."""
+    present = [name for name in _GIT_ENV_VARS if name in os.environ]
+    if present:
+        listed = ", ".join(present)
+        raise BundleError(
+            "--allow-private refuses to run while "
+            f"{listed} is set; unset GIT_DIR, GIT_WORK_TREE, and GIT_COMMON_DIR"
+        )
+
+
+def _resolve_nonstrict(path: Path) -> Path:
+    raw = Path(path).expanduser()
+    try:
+        return raw.resolve()
+    except OSError:
+        return raw
+
+
+_DEST_GIT_WALK_MAX_DEPTH = 64
+
+
+def _name_is_git_entry(name: str) -> bool:
+    return name.casefold() == ".git"
+
+
+def looks_like_bare_repo(path: Path) -> bool:
+    """True when ``path`` holds HEAD, objects/, and refs/ (bare git repo)."""
+    path = Path(path)
+    try:
+        if path.is_symlink() or not path.is_dir():
+            return False
+        names = {entry.casefold() for entry in os.listdir(path)}
+        if not {"head", "objects", "refs"} <= names:
+            return False
+        head = path / "HEAD"
+        objects = path / "objects"
+        refs = path / "refs"
+        # Prefer the canonical names; fall back to the case-folded listing.
+        if not (head.exists() or head.is_symlink()):
+            head = next(path / n for n in os.listdir(path) if n.casefold() == "head")
+        if not (objects.exists() or objects.is_symlink()):
+            objects = next(
+                path / n for n in os.listdir(path) if n.casefold() == "objects"
+            )
+        if not (refs.exists() or refs.is_symlink()):
+            refs = next(path / n for n in os.listdir(path) if n.casefold() == "refs")
+        head_ok = head.is_symlink() or head.is_file()
+        objects_ok = objects.is_symlink() or objects.is_dir()
+        refs_ok = refs.is_symlink() or refs.is_dir()
+        return bool(head_ok and objects_ok and refs_ok)
+    except OSError as exc:
+        raise BundleError(f"refusing to operate: cannot inspect {path}") from exc
+
+
+def has_git_marker(path: Path) -> bool:
+    """True when ``path`` has a ``.git`` entry or looks like a bare repo."""
+    path = Path(path)
+    try:
+        if path.is_dir() and not path.is_symlink():
+            for name in os.listdir(path):
+                if _name_is_git_entry(name):
+                    return True
+        else:
+            marker = path / ".git"
+            if marker.exists() or marker.is_symlink():
+                return True
+    except OSError as exc:
+        raise BundleError(f"refusing to operate: cannot inspect {path}") from exc
+    return looks_like_bare_repo(path)
+
+
+def dest_git_worktree(dest: Path) -> Path | None:
+    """Git toplevel if ``dest`` sits in a working tree, else None.
+
+    Resolves ``dest`` non-strictly first so a missing segment plus ``..``
+    cannot skip a later git repo. Then walks the existing ancestor looking
+    for a ``.git`` file, directory, or symlink, or a bare repo layout.
+    ``dest`` need not exist yet.
+    """
+    resolved = _resolve_nonstrict(dest)
+    probe = resolved
+    try:
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+    except OSError as exc:
+        raise BundleError(f"--allow-private dest is not usable: {resolved}") from exc
+    for candidate in (probe, *probe.parents):
+        if has_git_marker(candidate):
+            return candidate
+    return None
+
+
+@dataclass
+class DestTreeScan:
+    """One dest walk: nested git markers, bare repos, and symlinks."""
+
+    git_at: Path | None = None
+    symlinks: list[Path] = field(default_factory=list)
+
+
+def scan_dest_tree(dest: Path) -> DestTreeScan:
+    """Walk existing ``dest`` once. Does not follow symlink directories."""
+    result = DestTreeScan()
+    root = _resolve_nonstrict(dest)
+    try:
+        if root.is_symlink():
+            result.symlinks.append(root)
+            return result
+        if not root.exists() or not root.is_dir():
+            return result
+    except OSError as exc:
+        raise BundleError(f"--allow-private dest is not usable: {root}") from exc
+
+    for dirpath, dirnames, filenames in os.walk(
+        root, followlinks=False, onerror=_walk_onerror
+    ):
+        base = Path(dirpath)
+        try:
+            depth = len(base.relative_to(root).parts)
+        except ValueError as exc:
+            raise BundleError(
+                f"--allow-private dest walk escaped dest: {base}"
+            ) from exc
+        if depth >= _DEST_GIT_WALK_MAX_DEPTH and (dirnames or filenames):
+            raise BundleError(
+                "--allow-private refuses dest deeper than "
+                f"{_DEST_GIT_WALK_MAX_DEPTH} directories: {base}"
+            )
+        entries = list(dirnames) + list(filenames)
+        for name in entries:
+            child = base / name
+            if _name_is_git_entry(name):
+                result.git_at = result.git_at or base
+            if _is_symlink_or_raise(child):
+                result.symlinks.append(child)
+        if looks_like_bare_repo(base):
+            result.git_at = result.git_at or base
+        kept: list[str] = []
+        for name in dirnames:
+            child = base / name
+            if _is_symlink_or_raise(child):
+                continue
+            kept.append(name)
+        dirnames[:] = kept
+    return result
+
+
+def refuse_unusable_dest(dest: Path) -> None:
+    """Refuse a dest that is a file, or whose existing parent is a file."""
+    resolved = _resolve_nonstrict(dest)
+    try:
+        if resolved.is_symlink():
+            raise BundleError(
+                f"--allow-private dest must be a directory; refusing symlink {resolved}"
+            )
+        if resolved.exists() and not resolved.is_dir():
+            raise BundleError(
+                f"--allow-private dest must be a directory; refusing file {resolved}"
+            )
+    except OSError as exc:
+        raise BundleError(
+            f"--allow-private dest is not usable: {resolved}"
+        ) from exc
+    current = resolved.parent
+    while True:
+        try:
+            if current.exists() and (current.is_symlink() or not current.is_dir()):
+                raise BundleError(
+                    "--allow-private dest parent is not a directory: "
+                    f"{current}"
+                )
+        except BundleError:
+            raise
+        except OSError as exc:
+            raise BundleError(
+                f"--allow-private dest parent is not usable: {current}"
+            ) from exc
+        if current.parent == current:
+            break
+        current = current.parent
+
+
+def refuse_private_dest_tree(dest: Path) -> DestTreeScan:
+    """One dest walk: refuse nested git/bare repos and dest-tree symlinks."""
+    scan = scan_dest_tree(dest)
+    if scan.symlinks:
+        listing = "\n".join(f"  {p}" for p in scan.symlinks)
+        raise BundleError(
+            "refusing to operate: symlink(s) in instance or write targets:\n" + listing
+        )
+    if scan.git_at is not None:
+        raise BundleError(
+            "--allow-private refuses dest that contains a git repo "
+            f"({scan.git_at}); choose a local directory outside git"
+        )
+    return scan
+
+
+def _fs_case_insensitive(anchor: Path) -> bool:
+    """True when ``anchor`` sits on a filesystem that treats case as equal."""
+    if os.path.normcase("A") != "A":
+        return True
+    probe = Path(anchor)
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    name = probe.name
+    swapped = name.swapcase()
+    if not name or swapped == name:
+        return False
+    alt = probe.with_name(swapped)
+    try:
+        return alt.exists() and os.path.samefile(probe, alt)
+    except OSError:
+        return False
+
+
+def dest_inside_instance(root: Path, dest: Path) -> bool:
+    """True when ``dest`` is the instance root or a path under it.
+
+    Uses ``os.path.samefile`` on the existing ancestor chain, then a
+    normcase prefix check when the filesystem is case-insensitive.
+    """
+    root_res = _resolve_nonstrict(root)
+    dest_res = _resolve_nonstrict(dest)
+    probe = dest_res
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    current = probe
+    while True:
+        try:
+            if current.exists() and root_res.exists() and os.path.samefile(current, root_res):
+                return True
+        except OSError:
+            pass
+        if current.parent == current:
+            break
+        current = current.parent
+    if dest_res == root_res:
+        return True
+    try:
+        dest_res.relative_to(root_res)
+        return True
+    except ValueError:
+        pass
+    if _fs_case_insensitive(root_res):
+        # normcase is a no-op on macOS; casefold after the probe so a
+        # differently spelled dest into the instance is still refused.
+        root_key = os.path.normcase(str(root_res)).casefold()
+        dest_key = os.path.normcase(str(dest_res)).casefold()
+        sep = os.sep.casefold()
+        if dest_key == root_key or dest_key.startswith(root_key + sep):
+            return True
+    return False
+
+
+def refuse_private_gitignore(dest: Path) -> None:
+    """Refuse a dest ``.gitignore`` that is not a regular file."""
+    path = _resolve_nonstrict(dest) / ".gitignore"
+    try:
+        exists = path.exists() or path.is_symlink()
+    except OSError:
+        exists = path.is_symlink()
+    if not exists:
+        return
+    if path.is_symlink() or not path.is_file():
+        raise BundleError(
+            "--allow-private refuses dest .gitignore that is not a regular file: "
+            f"{path}"
+        )
+    try:
+        path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise BundleError(
+            f"--allow-private dest .gitignore is not valid UTF-8: {path}"
+        ) from exc
+    except OSError as exc:
+        raise BundleError(
+            f"--allow-private cannot read dest .gitignore: {path}"
+        ) from exc
+
+
+def refuse_private_dest(root: Path, dest: Path) -> None:
+    """Fail closed: ``--allow-private`` dest must be local, outside git, outside the instance."""
+    refuse_git_env()
+    dest_raw = Path(dest).expanduser()
+    _require_local_dest(dest_raw)
+    refuse_unusable_dest(dest_raw)
+    git_root = dest_git_worktree(dest_raw)
+    if git_root is not None:
+        raise BundleError(
+            "--allow-private refuses dest inside a git working tree "
+            f"({git_root}); choose a local directory outside git"
+        )
+    refuse_private_dest_tree(dest_raw)
+    dest_links = _symlink_components(dest_raw)
+    for rel in (
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        "render",
+        ".cursor",
+        "claude-project",
+        "chatgpt-project",
+        "grok-project",
+        "skills",
+    ):
+        dest_links.extend(_symlinks_along(dest_raw, dest_raw / rel))
+    if dest_links:
+        listing = "\n".join(f"  {p}" for p in dest_links)
+        raise BundleError(
+            "refusing to operate: symlink(s) in instance or write targets:\n" + listing
+        )
+    if dest_inside_instance(root, dest_raw):
+        raise BundleError(
+            "--allow-private refuses dest inside the instance repo "
+            f"({Path(root).expanduser().resolve()})"
+        )
+    refuse_private_gitignore(dest_raw)
+
+
+def mark_private_text(text: str) -> str:
+    """Insert the PRIVATE header without breaking YAML frontmatter or dest cleanup."""
+    if not text:
+        return PCTX_PRIVATE_HEADER + "\n"
+    bom = ""
+    body = text
+    if body.startswith("\ufeff"):
+        bom = "\ufeff"
+        body = body[1:]
+    if body.startswith("---"):
+        lines = body.splitlines(keepends=True)
+        if lines and lines[0].strip() == "---":
+            for i, line in enumerate(lines[1:], start=1):
+                if line.strip() == "---":
+                    head = "".join(lines[: i + 1])
+                    rest = "".join(lines[i + 1 :])
+                    marked = mark_private_text(rest.lstrip("\n"))
+                    joiner = "" if head.endswith("\n") else "\n"
+                    return bom + head + joiner + marked
+    if body.startswith(PCTX_PRIVATE_HEADER):
+        return text if text.endswith("\n") else text + "\n"
+    if body.startswith(PCTX_DEST_HEADER):
+        first, sep, rest = body.partition("\n")
+        if rest.startswith(PCTX_PRIVATE_HEADER):
+            return text if text.endswith("\n") else text + "\n"
+        inserted = first + "\n" + PCTX_PRIVATE_HEADER + "\n" + rest
+        if not inserted.endswith("\n"):
+            inserted += "\n"
+        return bom + inserted
+    marked = PCTX_PRIVATE_HEADER + "\n" + body
+    if not marked.endswith("\n"):
+        marked += "\n"
+    return bom + marked
+
+
+def _warn_private_export(slugs: list[str], dest: Path) -> None:
+    names = ", ".join(slugs)
+    print(
+        f"warning: exported private bundle(s) {names} to {dest}; do not commit or share.",
+        file=sys.stderr,
+    )
+
+
+def _gitignore_ignores_private_output(text: str) -> bool:
+    for line in text.splitlines():
+        if line.strip() in {"*", "/*"}:
+            return True
+    return False
+
+
+def _warn_existing_gitignore(path: Path) -> None:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise BundleError(
+            f"--allow-private cannot read dest .gitignore: {path}"
+        ) from exc
+    if not _gitignore_ignores_private_output(text):
+        print(
+            "warning: existing dest .gitignore may not ignore the private output; "
+            f"add a line that is exactly * or /* in {path}",
+            file=sys.stderr,
+        )
+
+
+def _ensure_private_gitignore(dest: Path) -> Path | None:
+    path = Path(dest) / ".gitignore"
+    refuse_private_gitignore(dest)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(path, flags, 0o644)
+    except FileExistsError:
+        refuse_private_gitignore(dest)
+        _warn_existing_gitignore(path)
+        return None
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(PCTX_PRIVATE_GITIGNORE)
+    except Exception:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise
+    return path
 
 
 def project_slug_for(root: Path, path: Path) -> str | None:
@@ -906,6 +1372,7 @@ def render_bundle_markdown(
     include_attached: bool = True,
     max_bytes: int | None = None,
     allow_instance_only: bool = True,
+    mark_private: bool = False,
 ) -> str:
     """Compile thin core + named bundles (and attach, budgeted)."""
     root = Path(root).expanduser()
@@ -938,11 +1405,12 @@ def render_bundle_markdown(
                         omitted_attached += 1
                         continue
                 seen.append(extra)
+    defaults = instance_default_budgets(root)
     export_caps = [
-        load_manifest(root, s).budgets.get("export_max_bytes", DEFAULT_BUDGETS["export_max_bytes"])
+        load_manifest(root, s).budgets.get("export_max_bytes", defaults["export_max_bytes"])
         for s in slugs
     ]
-    cap = max_bytes if max_bytes is not None else min(export_caps, default=DEFAULT_BUDGETS["export_max_bytes"])
+    cap = max_bytes if max_bytes is not None else min(export_caps, default=defaults["export_max_bytes"])
     # Header lists every embedded slug, attached bundles included, so privacy
     # refuse can find host-project copies deterministically.
     names = ", ".join(seen)
@@ -976,15 +1444,22 @@ def render_bundle_markdown(
         )
         parts.extend(["", note, ""])
     text = "\n".join(parts).rstrip() + "\n"
+    if mark_private:
+        reserved = len((PCTX_PRIVATE_HEADER + "\n").encode("utf-8"))
+        body_cap = cap - reserved if cap > reserved else 0
+        text = mark_private_text(_fit_bytes(text, body_cap) if body_cap else "")
+        return text
     return _fit_bytes(text, cap)
 
 
-def exportable_slugs(root: Path, slugs: list[str]) -> list[str]:
+def exportable_slugs(
+    root: Path, slugs: list[str], *, allow_private: bool = False
+) -> list[str]:
     """Slugs that may be written into dest harness files / uploads."""
     out: list[str] = []
     for slug in slugs:
         manifest = load_manifest(root, slug)
-        if not is_exportable(manifest):
+        if not is_exportable(manifest) and not allow_private:
             raise BundleError(
                 f"project {slug!r} is instance_only; refusing dest AGENTS.md / upload export. "
                 f"To opt in, set `privacy: public_ok` in projects/{slug}/manifest.yaml"
@@ -1002,11 +1477,15 @@ def _validate_pull_harnesses(harnesses: list[str]) -> None:
         )
 
 
-def _plan_upload_files(root: Path, slugs: list[str]) -> list[tuple[str, str]]:
+def _plan_upload_files(
+    root: Path, slugs: list[str], *, mark_private: bool = False
+) -> list[tuple[str, str]]:
     """Dest-only paste files: ``render/chatgpt-<slug>.txt`` and ``claude-project-<slug>.md``."""
     planned: list[tuple[str, str]] = []
     for slug in slugs:
-        body = render_bundle_markdown(root, [slug], allow_instance_only=False)
+        body = render_bundle_markdown(
+            root, [slug], allow_instance_only=False, mark_private=mark_private
+        )
         planned.append((f"render/chatgpt-{slug}.txt", body))
         planned.append((f"render/claude-project-{slug}.md", body))
     return planned
@@ -1018,10 +1497,12 @@ def _plan_files_folder(
     dest_prefix: str,
     *,
     max_bytes: int | None = None,
+    mark_private: bool = False,
 ) -> list[tuple[str, str]]:
     planned: list[tuple[str, str]] = []
+    defaults = instance_default_budgets(root)
     cap = max_bytes if max_bytes is not None else load_manifest(root, slug).budgets.get(
-        "knowledge_max_bytes", DEFAULT_BUDGETS["knowledge_max_bytes"]
+        "knowledge_max_bytes", defaults["knowledge_max_bytes"]
     )
     used = 0
 
@@ -1030,7 +1511,17 @@ def _plan_files_folder(
         remaining = cap - used
         if remaining <= 0:
             return
-        fitted = _fit_bytes(text, remaining, pointer=f"projects/{slug}/{rel}")
+        if mark_private:
+            reserved = len((PCTX_PRIVATE_HEADER + "\n").encode("utf-8"))
+            body_cap = remaining - reserved if remaining > reserved else 0
+            fitted_body = (
+                _fit_bytes(text, body_cap, pointer=f"projects/{slug}/{rel}")
+                if body_cap
+                else ""
+            )
+            fitted = mark_private_text(fitted_body)
+        else:
+            fitted = _fit_bytes(text, remaining, pointer=f"projects/{slug}/{rel}")
         planned.append((f"{dest_prefix}/{rel}", fitted))
         used += len(fitted.encode("utf-8"))
 
@@ -1052,24 +1543,58 @@ def _plan_files_folder(
     return planned
 
 
-def _instructions_for(root: Path, slugs: list[str], *, max_chars: int | None = None) -> str:
-    text = render_bundle_markdown(root, slugs, allow_instance_only=False)
+def _instructions_for(
+    root: Path,
+    slugs: list[str],
+    *,
+    max_chars: int | None = None,
+    mark_private: bool = False,
+) -> str:
+    text = render_bundle_markdown(
+        root, slugs, allow_instance_only=False, mark_private=False
+    )
+    if max_chars is not None:
+        cap = max_chars
+        if mark_private:
+            reserved = len(PCTX_PRIVATE_HEADER) + 1
+            cap = cap - reserved if cap > reserved else 0
+        if cap <= 0:
+            text = ""
+        elif len(text) > cap:
+            text = text[: max(0, cap - 1)] + "…"
+            if not text.endswith("\n"):
+                text += "\n"
+    if mark_private:
+        text = mark_private_text(text)
+    if not text.endswith("\n"):
+        text += "\n"
     if max_chars is not None and len(text) > max_chars:
-        text = text[: max(0, max_chars - 1)] + "…"
-        if not text.endswith("\n"):
-            text += "\n"
-    return text if text.endswith("\n") else text + "\n"
+        text = text[:max_chars]
+        if text and not text.endswith("\n"):
+            text = text[: max(0, max_chars - 1)] + "\n"
+    return text
 
 
-def _plan_native_harness(root: Path, slugs: list[str], harness: str) -> list[tuple[str, str]]:
+def _plan_native_harness(
+    root: Path, slugs: list[str], harness: str, *, mark_private: bool = False
+) -> list[tuple[str, str]]:
     """Map one bundle onto that harness's own project structure. Memory only."""
     planned: list[tuple[str, str]] = []
     for slug in slugs:
         manifest = load_manifest(root, slug)
         if harness == "claude-project":
             prefix = f"claude-project/{slug}"
-            planned.append((f"{prefix}/instructions.md", _instructions_for(root, [slug])))
-            planned.extend(_plan_files_folder(root, slug, f"{prefix}/files"))
+            planned.append(
+                (
+                    f"{prefix}/instructions.md",
+                    _instructions_for(root, [slug], mark_private=mark_private),
+                )
+            )
+            planned.extend(
+                _plan_files_folder(
+                    root, slug, f"{prefix}/files", mark_private=mark_private
+                )
+            )
         elif harness == "chatgpt-project":
             prefix = f"chatgpt-project/{slug}"
             planned.append(
@@ -1079,16 +1604,32 @@ def _plan_native_harness(root: Path, slugs: list[str], harness: str) -> list[tup
                         root,
                         [slug],
                         max_chars=_chatgpt_project_cap(root),
+                        mark_private=mark_private,
                     ),
                 )
             )
-            planned.extend(_plan_files_folder(root, slug, f"{prefix}/files"))
+            planned.extend(
+                _plan_files_folder(
+                    root, slug, f"{prefix}/files", mark_private=mark_private
+                )
+            )
         elif harness == "grok":
             prefix = f"grok-project/{slug}"
-            planned.append((f"{prefix}/instructions.md", _instructions_for(root, [slug])))
-            planned.extend(_plan_files_folder(root, slug, f"{prefix}/files"))
+            planned.append(
+                (
+                    f"{prefix}/instructions.md",
+                    _instructions_for(root, [slug], mark_private=mark_private),
+                )
+            )
+            planned.extend(
+                _plan_files_folder(
+                    root, slug, f"{prefix}/files", mark_private=mark_private
+                )
+            )
         elif harness == "grok-bot":
-            body = render_bundle_markdown(root, [slug], allow_instance_only=False)
+            body = render_bundle_markdown(
+                root, [slug], allow_instance_only=False, mark_private=mark_private
+            )
             header = yaml.safe_dump(
                 {
                     "name": slug,
@@ -1107,7 +1648,11 @@ def _plan_native_harness(root: Path, slugs: list[str], harness: str) -> list[tup
 
 
 def _plan_dest_outputs(
-    root: Path, slugs: list[str], harnesses: list[str]
+    root: Path,
+    slugs: list[str],
+    harnesses: list[str],
+    *,
+    mark_private: bool = False,
 ) -> list[tuple[str, str]]:
     """Render and scan every dest file in memory. Dest is not touched."""
     extra = load_extra_patterns(root)
@@ -1124,8 +1669,17 @@ def _plan_dest_outputs(
             )
             for s in slugs
         )
-        combined = render_bundle_markdown(root, slugs, allow_instance_only=False)
-        agents = _fit_bytes(combined, agents_cap, pointer="projects/")
+        combined = render_bundle_markdown(
+            root, slugs, allow_instance_only=False, mark_private=False
+        )
+        if mark_private:
+            reserved = len((PCTX_PRIVATE_HEADER + "\n").encode("utf-8"))
+            body_cap = agents_cap - reserved if agents_cap > reserved else 0
+            agents = mark_private_text(
+                _fit_bytes(combined, body_cap, pointer="projects/") if body_cap else ""
+            )
+        else:
+            agents = _fit_bytes(combined, agents_cap, pointer="projects/")
         want_agents = any(h in workdir for h in ("cursor", "codex"))
         want_claude = any(h in workdir for h in ("claude-code", "cursor"))
         want_gemini = "gemini" in workdir
@@ -1139,10 +1693,12 @@ def _plan_dest_outputs(
             planned.append(("GEMINI.md", agents))
 
     if write_paste:
-        planned.extend(_plan_upload_files(root, slugs))
+        planned.extend(_plan_upload_files(root, slugs, mark_private=mark_private))
 
     for harness in natives:
-        planned.extend(_plan_native_harness(root, slugs, harness))
+        planned.extend(
+            _plan_native_harness(root, slugs, harness, mark_private=mark_private)
+        )
 
     for rel, text in planned:
         _refuse_findings(rel, text, extra=extra)
@@ -1185,7 +1741,9 @@ def _planned_dest_paths(
     return paths
 
 
-def _privacy_blockers(root: Path, slugs: list[str]) -> list[tuple[str, str]]:
+def _privacy_blockers(
+    root: Path, slugs: list[str], *, allow_private: bool = False
+) -> list[tuple[str, str]]:
     """Slugs that must not be exported, with a short reason."""
     blocked: list[tuple[str, str]] = []
     for slug in slugs:
@@ -1198,6 +1756,8 @@ def _privacy_blockers(root: Path, slugs: list[str]) -> list[tuple[str, str]]:
             ignored = False
         if ignored:
             blocked.append((slug, "ignored"))
+            continue
+        if allow_private:
             continue
         try:
             if not is_exportable(load_manifest(root, slug)):
@@ -1214,13 +1774,20 @@ def validate_pull(
     harnesses: list[str] | None = None,
     *,
     cleanup_stale: bool = True,
+    allow_private: bool = False,
 ) -> list[str]:
     """Same checks as a real pull: symlink, denied, ignored, unknown, exportable, harness."""
     root_raw = Path(root).expanduser()
     dest_raw = Path(dest).expanduser()
-    refuse_symlinks(root_raw, dest=dest_raw)
-    root = root_raw.resolve()
-    dest = dest_raw.resolve()
+    if allow_private:
+        refuse_symlinks(root_raw)
+        root = root_raw.resolve()
+        dest = dest_raw.resolve()
+        refuse_private_dest(root_raw, dest_raw)
+    else:
+        refuse_symlinks(root_raw, dest=dest_raw)
+        root = root_raw.resolve()
+        dest = dest_raw.resolve()
     if harnesses is not None:
         names = list(harnesses)
     else:
@@ -1235,7 +1802,7 @@ def validate_pull(
             raise BundleError(f"unreadable project bundle {slug!r}")
         if slug not in known and not is_denied_slug(root, slug) and not bundle_is_ignored(root, slug):
             raise BundleError(f"unknown project {slug!r}")
-    blocked = _privacy_blockers(root, slugs)
+    blocked = _privacy_blockers(root, slugs, allow_private=allow_private)
     if blocked:
         slug, reason = blocked[0]
         if reason == "denied":
@@ -1257,7 +1824,7 @@ def validate_pull(
                     "Re-pull any other projects that were in those files."
                 )
         raise BundleError(msg)
-    exportable_slugs(root, slugs)
+    exportable_slugs(root, slugs, allow_private=allow_private)
     return names
 
 
@@ -1518,20 +2085,46 @@ def write_dest_render(
     *,
     harnesses: list[str] | None = None,
     dry_run: bool = False,
+    allow_private: bool = False,
 ) -> list[Path]:
     """Write project files into ``dest``. Scans rendered bytes; fails closed."""
     names = validate_pull(
-        root, slugs, dest, harnesses, cleanup_stale=not dry_run
+        root,
+        slugs,
+        dest,
+        harnesses,
+        cleanup_stale=not dry_run,
+        allow_private=allow_private,
     )
     dest_raw = Path(dest).expanduser()
     root = Path(root).expanduser().resolve()
     dest = dest_raw.resolve()
     if dry_run:
+        if allow_private:
+            _warn_private_export(list(slugs), dest)
         return _planned_dest_paths(slugs, dest, names)
-    planned = _plan_dest_outputs(root, slugs, names)
-    dest.mkdir(parents=True, exist_ok=True)
+    planned = _plan_dest_outputs(root, slugs, names, mark_private=allow_private)
+    dest_existed = dest.exists()
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        label = "--allow-private dest" if allow_private else "dest"
+        raise BundleError(
+            f"{label} must be a directory; cannot create {dest}: {exc}"
+        ) from exc
+    if allow_private:
+        refuse_unusable_dest(dest)
+        refuse_private_gitignore(dest)
+        if not dest_existed:
+            refuse_private_dest_tree(dest)
     _remove_generated_dest_outputs(dest, slugs, names)
-    return _commit_dest_outputs(dest, planned)
+    written = _commit_dest_outputs(dest, planned)
+    if allow_private:
+        ignore = _ensure_private_gitignore(dest)
+        if ignore is not None:
+            written.append(ignore)
+        _warn_private_export(list(slugs), dest)
+    return written
 
 
 def pull_projects(
@@ -1541,8 +2134,16 @@ def pull_projects(
     *,
     harnesses: list[str] | None = None,
     dry_run: bool = False,
+    allow_private: bool = False,
 ) -> list[Path]:
-    return write_dest_render(root, slugs, dest, harnesses=harnesses, dry_run=dry_run)
+    return write_dest_render(
+        root,
+        slugs,
+        dest,
+        harnesses=harnesses,
+        dry_run=dry_run,
+        allow_private=allow_private,
+    )
 
 
 def slugify_folder(name: str) -> str:

@@ -227,9 +227,31 @@ redacts-then-writes.
    syntax; skipped by `load_concepts`, MCP reads, and pull/render only.
    `scan_tree` never skips ignored paths.
 3. `privacy: instance_only` on a bundle manifest — may live in the private
-   git instance, never in a dest `AGENTS.md` or upload file. Attached
-   instance_only bundles are omitted from dest/HTTP export. Stdio MCP may
-   read them; HTTP MCP refuses unless `PCTX_MCP_SERVE_INSTANCE_ONLY` is set.
+   git instance, never in a dest `AGENTS.md` or upload file **unless** the
+   owner passes `pctx pull <slug...> --allow-private --dest DIR` for that
+   invocation. The flag lifts the instance_only gate only for the named
+   slugs. `--dest` is required and must be a local path outside any git
+   working tree and outside the instance repo; dest must not be a symlink
+   or traverse one (`refuse_symlinks`). Dest is resolved non-strictly
+   before the git walk so a missing segment plus `..` cannot skip a repo.
+   Nested `.git` entries and bare repos (`HEAD` + `objects/` + `refs/`)
+   under dest are refused, as is a dest that is a file or has a file parent.
+   `--allow-private` refuses when `GIT_DIR`, `GIT_WORK_TREE`, or
+   `GIT_COMMON_DIR` is set. URL dests are refused from the raw `--dest`
+   string. A dest `.gitignore` that is not a regular file is refused
+   before any private write; a missing `.gitignore` is created with
+   exclusive-create. Instance containment uses `samefile` and, on a
+   case-insensitive filesystem, a normcase prefix check. The fail-closed secret scan still
+   runs first. `.pctxignore`, `privacy.deny_projects`, HIDDEN/ignored
+   content, budgets, and membership rules are unchanged; `deny_projects`
+   slugs stay refused. Attached instance_only bundles are omitted unless
+   also named on the command line (notice only). Rendered output gets a
+   `# PRIVATE (do not commit or share)` header; if dest has no `.gitignore`,
+   one containing `*` is written. A one-line stderr warning names the slugs
+   and dest. There is no config or env default. Global install, Core, HTTP
+   MCP, and `PCTX_MCP_SERVE_INSTANCE_ONLY` are unchanged. Without the flag,
+   dest export still refuses instance_only. Stdio MCP may read instance_only
+   bundles; HTTP MCP refuses unless `PCTX_MCP_SERVE_INSTANCE_ONLY` is set.
 4. Public denylist unchanged (`scanners/public-denylist.txt` synthetic;
    local + `PCTX_PUBLIC_DENYLIST` for real terms, gitignored).
 
@@ -329,3 +351,11 @@ auto-distill into the right bundle from hook cwd heuristics.
 Claude/Grok MCP write-back, scheduled `pctx sync` (daily by default), local `pctx sources`, and
 one-time `pctx import --from export.zip` are documented in
 [daily-sync.md](daily-sync.md).
+
+## Decision log
+
+| Date | Decision |
+| --- | --- |
+| 2026-12 | Default dest/upload export allowlists `privacy: public_ok` only. `instance_only` stays in the private instance. |
+| 2026-12 | HTTP MCP refuses `instance_only` unless `PCTX_MCP_SERVE_INSTANCE_ONLY` is set. Stdio MCP may read them. |
+| 2026-12-24 | Captain-approved: `pctx pull <slug...> --allow-private` lets the owner of a private instance export named `instance_only` bundles into a local `--dest` they chose. Explicit per invocation; no config/env default. `--dest` required; refuse missing dest, dest inside any git working tree, symlink dest, dest inside the instance. Scan, deny_projects, ignore, budgets, membership unchanged. Attached instance_only included only if named. PRIVATE header, dest `.gitignore` `*` when absent, stderr warning. HTTP MCP unchanged. |
