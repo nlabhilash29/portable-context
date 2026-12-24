@@ -69,11 +69,19 @@ CORE.md and omits `## Relations` (wikilinks stay in the source file).
 ## Instance layout
 
 ```
-context.yaml
-profile/  behavior/  projects/  decisions/  world/  lessons/
+context.yaml                 # privacy.deny_projects, deny_patterns_extra
+profile/  behavior/          # thin shared core
+projects/<slug>/
+  manifest.yaml
+  context.md
+  knowledge/                 # optional
+  decisions/                 # optional, project-owned
+  .pctxignore
 inbox/    archive/   logs/
 CORE.md          # generated
-render/          # generated chatgpt-custom-instructions.txt
+render/          # chatgpt-custom-instructions.txt + chatgpt-<slug>.txt
+# pctx pull --harness grok|claude-project|chatgpt-project|grok-bot writes
+# harness-native folders in --dest (instructions + files/ or SKILL.md)
 .rulesync/       # generated input for rulesync (do not hand-edit)
 ```
 

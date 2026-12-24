@@ -71,3 +71,49 @@ def init_instance(
         readme.write_text(text, encoding="utf-8")
 
     return dest
+
+
+def _ensure_initial_commit(path: Path) -> None:
+    head = subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    if head.returncode == 0:
+        return
+    subprocess.run(["git", "-C", str(path), "add", "-A"], capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(path),
+            "-c",
+            "user.email=pctx@example.com",
+            "-c",
+            "user.name=portable-context",
+            "commit",
+            "-m",
+            "Initial portable-context instance",
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+
+def create_private_github_repo(path: Path, repo: str) -> None:
+    """Create a private GitHub repo from the instance via ``gh``. Never used for the public template."""
+    if shutil.which("gh") is None:
+        raise SystemExit(
+            "gh is not installed. Install GitHub CLI, then: "
+            f"gh repo create {repo} --private --source {path} --push"
+        )
+    _ensure_initial_commit(path)
+    result = subprocess.run(
+        ["gh", "repo", "create", repo, "--private", "--source", str(path), "--push"],
+        cwd=path,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout or "gh repo create failed").strip()
+        raise SystemExit(err)

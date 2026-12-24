@@ -41,7 +41,14 @@ rephrase beats a missed secret.
 
 Replacements use `[REDACTED:<rule>]` (for example `[REDACTED:email]`).
 
-`pctx install` is **global/user-scope only**.
+`pctx install` without `--project` is **global/user-scope only**. Named bundle
+exports (`pctx pull atlas`, `pctx install --project`, `pctx import`, native
+`--harness` renders) run the same scanner and **refuse** on findings. MCP
+(stdio and HTTP) scans every response and fails closed. `privacy.deny_projects`
+hides slugs from pull, MCP, and the CORE index. Instance and bundle
+`.pctxignore` files (gitignore syntax) skip matching paths in `load_concepts`
+and `scan_tree`. `privacy: instance_only` on a bundle manifest refuses dest
+AGENTS.md / upload files. `pctx inbox import` redacts into `inbox/` only.
 
 ## Public denylist sources
 

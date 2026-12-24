@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from portable_context.concept import (
+    _safe_id_segment,
     dump_frontmatter,
     load_concepts,
     parse_concept,
@@ -40,6 +41,7 @@ CONCEPT_FIELDS = {
     "core",
     "pin",
     "tags",
+    "project",
 }
 
 
@@ -47,6 +49,56 @@ def inbox_dir(instance_root: Path) -> Path:
     path = instance_root / "inbox"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def import_conversation(
+    instance_root: Path,
+    source: Path,
+    *,
+    project: str,
+    type_name: str = "lesson",
+    ident: str | None = None,
+    title: str | None = None,
+) -> Path:
+    """Redact a pasted/exported conversation summary into ``inbox/`` only.
+
+    Never writes concepts. Tag with ``project:``. Used when the harness has no
+    remote ``propose_update`` (ChatGPT / Grok Projects file uploads).
+    """
+    instance_root = Path(instance_root).expanduser().resolve()
+    source = Path(source).expanduser().resolve()
+    if not source.is_file():
+        raise ValueError(f"import source is not a file: {source}")
+    from portable_context.bundle import deny_projects
+
+    slug = (project or "").strip()
+    if not slug:
+        raise ValueError("project is required")
+    if slug in deny_projects(instance_root):
+        raise ValueError(f"project {slug!r} is denied (privacy.deny_projects)")
+    body = source.read_text(encoding="utf-8")
+    heading = ""
+    for line in body.splitlines():
+        if line.startswith("# "):
+            heading = line[2:].strip()
+            break
+    stem = _safe_id_segment(source.stem.lower()) or "summary"
+    ident = ident or f"lesson.import-{stem}"
+    title = title or heading or f"Imported {source.name}"
+    meta: dict[str, Any] = {
+        "type": type_name,
+        "id": ident,
+        "title": title,
+        "project": slug,
+        "status": "draft",
+        "privacy": "instance_only",
+        "generated": True,
+        "verified": False,
+    }
+    errors = validate_frontmatter({**meta, "action": "add"}, inbox=True)
+    if errors:
+        raise ValueError("inbox schema validation failed:\n" + "\n".join(errors))
+    return propose(instance_root, meta=meta, body=body, harness="manual", action="add")
 
 
 def propose(
@@ -123,12 +175,22 @@ def _concept_meta(meta: dict[str, Any], *, update: bool = False) -> dict[str, An
     return out
 
 
-def apply_proposal(instance_root: Path, proposal_path: Path) -> Path:
+def apply_proposal(
+    instance_root: Path, proposal_path: Path, *, project: str | None = None
+) -> Path:
     raw = proposal_path.read_text(encoding="utf-8")
     meta, body = split_frontmatter(raw)
     errors = validate_frontmatter(meta, inbox=True)
     if errors:
         raise ValueError("inbox schema validation failed:\n" + "\n".join(errors))
+    tagged = str(meta.get("project") or "").strip()
+    if project:
+        if tagged and tagged != project:
+            raise ValueError(
+                f"proposal project {tagged!r} does not match --project {project!r}"
+            )
+        if not tagged:
+            meta["project"] = project
 
     findings = scan_proposal_text(
         raw, origin=proposal_path, extra=load_extra_patterns(instance_root)
@@ -252,7 +314,7 @@ def _inbox_sort_key(path: Path) -> tuple[str, str, int]:
     return (stamp, rest, 0)
 
 
-def list_inbox(instance_root: Path) -> list[Path]:
+def list_inbox(instance_root: Path, *, project: str | None = None) -> list[Path]:
     folder = instance_root / "inbox"
     if not folder.is_dir():
         return []
@@ -261,4 +323,11 @@ def list_inbox(instance_root: Path) -> list[Path]:
         for p in folder.glob("*.md")
         if p.is_file() and p.parent.name != "applied"
     ]
+    if project:
+        filtered: list[Path] = []
+        for path in items:
+            meta, _body = split_frontmatter(path.read_text(encoding="utf-8"))
+            if str(meta.get("project") or "").strip() == project:
+                filtered.append(path)
+        items = filtered
     return sorted(items, key=_inbox_sort_key)

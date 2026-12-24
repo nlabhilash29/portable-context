@@ -80,6 +80,15 @@ def compile_core(instance: Instance) -> str:
     pinned_decisions = pinned_decisions[:3]
     projects = [c for c in active if c.type == "project"]
 
+    from portable_context.bundle import deny_projects, filter_index_line, project_slug_for
+
+    denied = deny_projects(instance.root)
+    projects = [
+        c
+        for c in projects
+        if not (project_slug_for(instance.root, c.path) in denied)
+    ]
+
     index_path = instance.root / "projects" / "_index.md"
     index_body = index_path.read_text(encoding="utf-8") if index_path.is_file() else ""
 
@@ -131,12 +140,12 @@ def compile_core(instance: Instance) -> str:
 
         _, body = split_frontmatter(index_body)
         for line in body.strip().splitlines():
-            if line.strip():
+            if line.strip() and filter_index_line(line, denied):
                 lines.append(line.rstrip())
         lines.append("")
     elif index_body.strip():
         for line in index_body.strip().splitlines():
-            if line.strip() and not line.startswith("#"):
+            if line.strip() and not line.startswith("#") and filter_index_line(line, denied):
                 lines.append(line.rstrip())
         lines.append("")
     elif projects:
@@ -218,7 +227,7 @@ def validate_instance(instance: Instance) -> list[str]:
     return errors
 
 
-def compile_instance(root: Path) -> dict[str, Path]:
+def compile_instance(root: Path, *, project: str | None = None) -> dict[str, Path]:
     instance = load_instance(root)
     errors = validate_instance(instance)
     if errors:
@@ -259,4 +268,16 @@ def compile_instance(root: Path) -> dict[str, Path]:
         except ValueError:
             rel = str(path)
         written[rel] = path
+
+    if project:
+        from portable_context.bundle import write_dest_render
+
+        for path in write_dest_render(
+            instance.root, [project], instance.root, harnesses=[], native=False
+        ):
+            try:
+                rel = str(path.relative_to(instance.root))
+            except ValueError:
+                rel = str(path)
+            written[rel] = path
     return written

@@ -122,6 +122,9 @@ def test_mcp_command_incompatible_sdk(monkeypatch: pytest.MonkeyPatch, jordan: P
     import sys
     import types
 
+    for name in list(sys.modules):
+        if name == "mcp" or name.startswith("mcp."):
+            sys.modules.pop(name, None)
     monkeypatch.setitem(sys.modules, "mcp", types.ModuleType("mcp"))
     sys.modules.pop("portable_context.mcp_server", None)
     result = CliRunner().invoke(main, ["mcp", "--path", str(jordan)])

@@ -161,6 +161,9 @@ def is_inside(path: Path, root: Path) -> bool:
 
 def load_concepts(root: Path) -> list[Concept]:
     root = Path(root).expanduser().resolve()
+    from portable_context.bundle import deny_projects, is_path_ignored, project_slug_for
+
+    denied = deny_projects(root)
     concepts: list[Concept] = []
     for path in iter_markdown_files(root):
         rel = path.relative_to(root)
@@ -174,6 +177,11 @@ def load_concepts(root: Path) -> list[Concept]:
                 f"warning: skipping concept outside instance: {path} -> {resolved}",
                 file=sys.stderr,
             )
+            continue
+        if is_path_ignored(root, resolved):
+            continue
+        slug = project_slug_for(root, resolved)
+        if slug and slug in denied:
             continue
         concept = parse_concept(path, strict=True)
         if concept:
@@ -225,6 +233,10 @@ def destination_for(meta: dict[str, Any], instance_root: Path) -> Path:
     folder = TYPE_DIR.get(type_name, "profile")
     ident = str(meta.get("id") or meta.get("title") or "untitled")
     slug = _safe_id_segment(ident)
+    project = _safe_id_segment(str(meta.get("project") or "").strip()) if meta.get("project") else ""
     if type_name == "project":
-        return instance_root / folder / slug / "context.md"
+        folder_slug = project or slug
+        return instance_root / folder / folder_slug / "context.md"
+    if project and type_name == "decision":
+        return instance_root / "projects" / project / "decisions" / f"{slug}.md"
     return instance_root / folder / f"{slug}.md"

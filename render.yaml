@@ -1,0 +1,23 @@
+# Per-user remote MCP. Nothing is hosted by the framework maintainers.
+# Forkers click Deploy to Render on their own account. Do not apply this
+# blueprint from the captain's machines without an explicit deploy order.
+#
+# Render generates the MCP bearer value. The dashboard prompts for the
+# forker's private instance owner/name and a read-only GitHub credential.
+services:
+  - type: web
+    name: pctx-mcp
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: PCTX_MCP_TOKEN
+        generateValue: true
+      - key: PCTX_REPO
+        sync: false
+      - key: PCTX_GITHUB_TOKEN
+        sync: false
+      - key: PCTX_PATH
+        value: /data/instance

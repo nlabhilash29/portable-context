@@ -31,8 +31,32 @@ Cursor has **no on-disk user-rules file** (Customize → Rules is in-app). Globa
 `cursor` therefore installs skills (`~/.agents/skills/`, `~/.cursor/skills/`)
 and hooks. Always-on Core for the TUI is `grokbuild` → `~/.grok/AGENTS.md`.
 
-Project-level `AGENTS.md` is not written by `pctx install` (global/user-scope
-only). Compile emits a ChatGPT paste file under `render/`.
+Global `pctx install` (no `--project`) is still user-scope Core only. Named
+bundles go into a **target repo**:
+
+```bash
+pctx pull atlas --dest /path/to/repo --harness cursor --harness claude-code
+pctx install --project atlas --dest /path/to/repo
+```
+
+That writes `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/portable-context.md`, plus
+uploadable `render/chatgpt-atlas.txt` and `render/claude-project-atlas.md`.
+`pctx compile --project atlas` writes the upload files under the instance
+`render/` directory. Global install does not inline project context.
+
+Native **project** surfaces (not rulesync — rulesync has no Claude / ChatGPT /
+Grok Project writer) via `pctx pull <slug> --harness X`. All output is
+scanned and fails closed:
+
+| `--harness` | Destination layout | What to do with it |
+| --- | --- | --- |
+| `claude-project` | `claude-project/<slug>/instructions.md` + `files/` | Paste instructions into the Claude Project; upload `files/` |
+| `chatgpt-project` | `chatgpt-project/<slug>/instructions.txt` + `files/` | Paste instructions (capped at 8000 chars as a **planning** ceiling — OpenAI has not published a project-instructions character limit; Core paste still uses `compile.chatgpt_max_chars`); upload `files/`. Plan file limits apply |
+| `grok` | `grok-project/<slug>/instructions.md` + `files/` | Grok **Projects** exist at [grok.com/project](https://grok.com/project) (“Create custom workspaces, upload files for smarter chats”). The [changelog](https://grok.com/product/grok/changelog) documents a project config tab for instructions and a file panel. Chat uploads: [How do I upload files to Grok?](https://grok.com/help/files-and-data/how-do-i-upload-files-to-grok). Paste instructions; upload `files/`. Do not claim unpublished caps. Custom MCP is separate ([connectors](https://docs.grok.com/grok/connectors)) |
+| `grok-bot` | `skills/<slug>/SKILL.md` (`name` + `description` frontmatter) | Copy into the Grok Bot shared skills folder |
+
+Write-back: remote `propose_update` when MCP is connected; otherwise
+`pctx inbox import <file> --project <slug>` (redacted, `inbox/` only).
 
 Cloud Agents do not read `~/.cursor/mcp.json`. Keep skills in-repo or sync them.
 See [mcp.md](mcp.md) for `pctx mcp`.
@@ -44,8 +68,9 @@ See [mcp.md](mcp.md) for `pctx mcp`.
 | Codex | `codexcli` | Keep combined AGENTS.md under 32 KiB |
 | Gemini CLI / Antigravity | `antigravity-cli` | Global `~/.gemini/GEMINI.md` |
 | AGENTS.md | `agentsmd` | Project root |
-| ChatGPT | — | paste `render/chatgpt-custom-instructions.txt` |
-| Grok Bot | — | copy skills into `bot/skills/` (plugin hooks do not run) |
+| ChatGPT | — | Core paste `render/chatgpt-custom-instructions.txt`; project: `--harness chatgpt-project` |
+| Grok (grok.com Projects) | — | `--harness grok` → instructions + files (verified: [grok.com/project](https://grok.com/project)) |
+| Grok Bot | — | `--harness grok-bot` → `skills/<slug>/SKILL.md`; copy into `bot/skills/` (plugin hooks do not run) |
 
 Compile emits `render/chatgpt-custom-instructions.txt` (length-capped by
 `compile.chatgpt_max_chars`). Live install is rulesync.

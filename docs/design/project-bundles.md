@@ -1,7 +1,8 @@
 # Project Context Bundles
 
-Design for Portable Context after v0.1.0 (`main` at merge of PR #1). Analysis
-only — no implementation in this document’s commit.
+Design for Portable Context after v0.1.0 (`main` at merge of PR #1). The first
+commit on this branch was analysis only. Slices 1–8 below are the
+implementation on `feat/project-bundles`.
 
 The unit of portability is not “the user’s memory.” Existing products already
 do memory. The unit is a **project context bundle**: one folder per project,
@@ -159,6 +160,9 @@ Instance-level `decisions/` remains for cross-cutting calls. `world/` and
 | `pctx inbox propose --project atlas` | untagged | `project: atlas` in frontmatter; apply writes that bundle |
 | `pctx link atlas --into onboarding` | n/a | add Atlas to Onboarding `manifest.attach` (read, not merge) |
 | `pctx import --from DIR` | n/a | scan, then copy into a new bundle |
+| `pctx pull <slug> --harness X` | n/a | native Claude / ChatGPT / Grok Project folders or Grok Bot `SKILL.md` |
+| `pctx mcp --http` | stdio only | streamable HTTP at `/mcp`; bearer `PCTX_MCP_TOKEN` |
+| `pctx inbox import FILE --project` | n/a | redact a conversation summary into `inbox/` only |
 
 `pctx pull atlas` in a git workdir writes (after scan):
 
@@ -266,7 +270,56 @@ global `pctx install` until slice 3.
 5. **`pctx link`, budgets, privacy proofs.** Attach A into B without copy.
    Enforce per-bundle byte caps. Tests: denied slug absent from pull/MCP;
    export refuse on findings; Core-only session cannot search Atlas.
+6. **Remote MCP.** Streamable-HTTP transport on the existing server:
+   `pctx mcp serve --http --port` (also `pctx mcp --http --port`). Same
+   per-project tools. Auth: bearer from `PCTX_MCP_TOKEN`, constant-time
+   compare, refuse when unset. OAuth is a follow-up (`docs/connectors.md`);
+   the SDK's OAuth stack is not a small stdlib add-on. Annotations:
+   `readOnlyHint: true` on every read tool; `readOnlyHint: false`,
+   `destructiveHint: false` on `propose_update`. Every response scanned,
+   fail closed; `deny_projects` / `.pctxignore` never served. Ship
+   `render.yaml` + Dockerfile + connector docs for grok.com / Claude /
+   ChatGPT custom MCP (those surfaces take remote URLs, not stdio; plan
+   limits apply). **Do not deploy** without the captain's word. Tests: auth
+   refusal, annotations, project isolation over HTTP.
+7. **Native render targets** via `pctx pull <slug> --harness X`. Each
+   project maps onto that harness's own project structure. All output
+   scanned, fail closed.
+   - `claude-project`: `claude-project/<slug>/instructions.md` plus `files/`
+     to upload into a Claude Project.
+   - `chatgpt-project`: `chatgpt-project/<slug>/instructions.txt` within a
+     conservative planning cap (OpenAI has not published a *project*
+     instructions character limit; global custom instructions stay on
+     `compile.chatgpt_max_chars`) plus `files/`.
+   - `grok`: verified 2026-12 against [grok.com/project](https://grok.com/project)
+     (“Create custom workspaces, upload files for smarter chats”) and the
+     [Grok changelog](https://grok.com/product/grok/changelog) (project
+     config tab for **instructions**, file panel / uploads). Chat uploads:
+     [How do I upload files to Grok?](https://grok.com/help/files-and-data/how-do-i-upload-files-to-grok).
+     Custom MCP is separate: [Connectors](https://docs.grok.com/grok/connectors).
+     Do not claim unpublished file caps or sharing semantics. Output:
+     `grok-project/<slug>/instructions.md` plus `files/`.
+   - `grok-bot`: `skills/<slug>/SKILL.md` with frontmatter `name` +
+     `description`, for a shared skills folder.
+8. **Write-back per harness.** Remote `propose_update` where MCP is
+   available (stdio or the HTTP connector). Otherwise
+   `pctx inbox import <file> --project <slug>` for a pasted or exported
+   conversation summary: tagged by project, redacted, **only ever into
+   `inbox/`**.
 
-Out of week: live Claude/ChatGPT APIs, Gemini global install (docs already),
-auto-distill into the right bundle from hook cwd heuristics (nice-to-have
-after tagged propose).
+9. **Forkability.** The public repo is a GitHub **template** (zero personal
+   data). `pctx init --github --repo YOU/my-context` creates the forker's
+   private instance. `pctx import --from DIR` auto-detects any folder layout
+   (`context.md` / `README.md` / `CLAUDE.md` / `AGENTS.md` as context, the
+   rest as knowledge), with `--map` and `--dry-run` (plan + scanner findings,
+   no write). Remote MCP is self-hosted per user: Deploy to Render button
+   (`generateValue` for `PCTX_MCP_TOKEN`, prompt for the forker's instance
+   repo + read-only GitHub token). Cloudflare Containers can run Python
+   but need a paid Workers plan, wrangler, Docker, and a Durable Object
+   wrapper — no one-click equivalent, so it stays out. README: 5-minute
+   harness quickstarts (synthetic). **Do not deploy** without the captain.
+
+Out of this milestone: OAuth for ChatGPT custom MCP, applying the Render
+blueprint (captain's word), Gemini global install (docs already),
+auto-distill into the right bundle from hook cwd heuristics. `is_template`
+on GitHub if the integration token cannot PATCH the repo.

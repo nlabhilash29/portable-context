@@ -619,6 +619,10 @@ def iter_text_files(root: Path) -> list[Path]:
         rel_parts = path.relative_to(root).parts
         if any(_should_skip_dir(p) for p in rel_parts):
             continue
+        from portable_context.bundle import is_path_ignored
+
+        if is_path_ignored(root, path):
+            continue
         if path.name in DENYLIST_SKIP_NAMES:
             continue
         if path.suffix.lower() not in TEXT_SUFFIXES and path.name not in {
@@ -2224,6 +2228,10 @@ def scan_tree(root: Path, *, public: bool = False) -> list[Finding]:
             continue
         rel_parts = path.relative_to(root).parts
         if any(_should_skip_dir(p) for p in rel_parts):
+            continue
+        from portable_context.bundle import is_path_ignored
+
+        if is_path_ignored(root, path):
             continue
         if not _is_blocked_binary(path):
             continue

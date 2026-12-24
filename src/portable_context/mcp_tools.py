@@ -2,22 +2,112 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
+from portable_context.bundle import (
+    deny_projects,
+    knowledge_index,
+    list_project_slugs,
+    load_manifest,
+    project_slug_for,
+    render_bundle_markdown,
+)
 from portable_context.compile import compile_instance
 from portable_context.concept import (
     GENERATED_DIR_NAMES,
     SKIP_NAMES,
+    Concept,
     is_inside,
     iter_markdown_files,
     load_concepts,
     load_instance,
 )
 from portable_context.inbox import _find_by_id, propose
+from portable_context.scan import findings_from_text, load_extra_patterns
 from portable_context.schema import validate_frontmatter
 
 SEARCH_CAP = 20
+
+
+def scan_payload(instance_root: Path, label: str, value: Any) -> Any:
+    """Fail closed: every MCP response is scanned before it leaves the process."""
+    root = Path(instance_root).expanduser().resolve()
+    extra = load_extra_patterns(root)
+    if isinstance(value, (dict, list)):
+        text = json.dumps(value, default=str)
+    else:
+        text = str(value)
+    findings = findings_from_text(Path(label), text, extra=extra)
+    if findings:
+        raise PermissionError(
+            "privacy scan failed; refuse to serve:\n" + "\n".join(f.format() for f in findings)
+        )
+    return value
+
+
+def _allowed_slugs(root: Path, project: str | None, *, allow_cross_project: bool) -> set[str] | None:
+    """None means shared-core only. A set means those bundle slugs plus core."""
+    denied = deny_projects(root)
+    if allow_cross_project:
+        return set(list_project_slugs(root))
+    if not project:
+        return None
+    if project in denied:
+        raise PermissionError(f"project {project!r} is denied")
+    if project not in list_project_slugs(root, include_denied=True):
+        raise FileNotFoundError(f"unknown project {project!r}")
+    allowed = {project}
+    for extra in load_manifest(root, project).attach:
+        if extra not in denied:
+            allowed.add(extra)
+    return allowed
+
+
+def _concept_visible(root: Path, concept: Concept, allowed: set[str] | None) -> bool:
+    slug = project_slug_for(root, concept.path)
+    if slug is None:
+        return True
+    if allowed is None:
+        return False
+    return slug in allowed
+
+
+def list_projects(instance_root: Path) -> list[dict[str, Any]]:
+    root = Path(instance_root).expanduser().resolve()
+    out: list[dict[str, Any]] = []
+    for slug in list_project_slugs(root):
+        manifest = load_manifest(root, slug)
+        out.append(
+            {
+                "slug": slug,
+                "title": manifest.title,
+                "privacy": manifest.privacy,
+                "attach": list(manifest.attach),
+            }
+        )
+    return out
+
+
+def get_project_context(instance_root: Path, project: str) -> dict[str, Any]:
+    root = Path(instance_root).expanduser().resolve()
+    if _core_stale(root):
+        compile_instance(root)
+    if project in deny_projects(root):
+        raise PermissionError(f"project {project!r} is denied")
+    if project not in list_project_slugs(root, include_denied=True):
+        raise FileNotFoundError(f"unknown project {project!r}")
+    manifest = load_manifest(root, project)
+    context_path = root / "projects" / project / "context.md"
+    body = context_path.read_text(encoding="utf-8") if context_path.is_file() else ""
+    return {
+        "slug": project,
+        "manifest": manifest.to_dict(),
+        "context": body,
+        "knowledge": knowledge_index(root, project),
+        "rendered": render_bundle_markdown(root, [project], include_attached=True),
+    }
 
 
 def _core_stale(root: Path) -> bool:
@@ -60,15 +150,25 @@ def get_core(instance_root: Path) -> str:
     return (root / "CORE.md").read_text(encoding="utf-8")
 
 
-def search_context(instance_root: Path, query: str, *, limit: int = SEARCH_CAP) -> list[dict[str, Any]]:
+def search_context(
+    instance_root: Path,
+    query: str,
+    *,
+    limit: int = SEARCH_CAP,
+    project: str | None = None,
+    allow_cross_project: bool = False,
+) -> list[dict[str, Any]]:
     """Case-insensitive search over titles, tags, and Observations. Capped."""
     root = Path(instance_root).expanduser().resolve()
     needle = (query or "").strip().lower()
     if not needle:
         return []
+    allowed = _allowed_slugs(root, project, allow_cross_project=allow_cross_project)
     cap = max(1, min(int(limit), SEARCH_CAP))
     hits: list[dict[str, Any]] = []
     for concept in load_instance(root).concepts:
+        if not _concept_visible(root, concept, allowed):
+            continue
         tags = " ".join(str(t) for t in (concept.meta.get("tags") or []))
         obs = _observations(concept.body)
         hay = " ".join([concept.title, concept.id, str(concept.meta.get("permalink") or ""), tags, obs])
@@ -103,7 +203,13 @@ def _blocked_note_path(rel: str) -> bool:
     return any(lowered == p.rstrip("/") or lowered.startswith(p) for p in _BLOCKED_NOTE_PREFIXES)
 
 
-def read_note(instance_root: Path, permalink: str) -> str:
+def read_note(
+    instance_root: Path,
+    permalink: str,
+    *,
+    project: str | None = None,
+    allow_cross_project: bool = False,
+) -> str:
     """Read a parsed concept by id, permalink, or exact concept-file path."""
     root = Path(instance_root).expanduser().resolve()
     token = (permalink or "").strip()
@@ -111,11 +217,14 @@ def read_note(instance_root: Path, permalink: str) -> str:
         raise ValueError("permalink is required")
     if _blocked_note_path(token):
         raise PermissionError(f"refusing to read {token!r}")
+    allowed = _allowed_slugs(root, project, allow_cross_project=allow_cross_project)
 
     concepts = load_concepts(root)
     for concept in concepts:
         path = concept.path.resolve()
         if not is_inside(path, root):
+            continue
+        if not _concept_visible(root, concept, allowed):
             continue
         rel = str(path.relative_to(root)).replace("\\", "/")
         if str(concept.meta.get("permalink") or "") == token or concept.id == token:
@@ -135,7 +244,12 @@ def read_note(instance_root: Path, permalink: str) -> str:
         raise PermissionError(f"refusing to read {token!r}")
     for concept in concepts:
         if concept.path.resolve() == path:
+            if not _concept_visible(root, concept, allowed):
+                raise PermissionError(f"refusing cross-project read of {token!r}")
             return concept.raw
+    slug = project_slug_for(root, path)
+    if slug and (allowed is None or slug not in allowed):
+        raise PermissionError(f"refusing cross-project read of {token!r}")
     raise FileNotFoundError(f"no note with permalink {token!r}")
 
 
@@ -147,9 +261,12 @@ def propose_update(
     title: str,
     body: str,
     harness: str = "mcp",
+    project: str | None = None,
 ) -> Path:
     """Write a schema-valid inbox proposal. Secrets/PII are redacted at write. Never applies."""
     root = Path(instance_root).expanduser().resolve()
+    if project and project in deny_projects(root):
+        raise PermissionError(f"project {project!r} is denied")
     meta = {
         "action": "add",
         "harness": "manual" if harness == "mcp" else harness,
@@ -157,6 +274,8 @@ def propose_update(
         "id": id,
         "title": title,
     }
+    if project:
+        meta["project"] = project
     if _find_by_id(root, id) is None:
         meta["status"] = "draft"
         meta["privacy"] = "instance_only"
