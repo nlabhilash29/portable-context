@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://portable-context.example/schema/inbox.schema.json",
+  "title": "Portable Context inbox proposal frontmatter",
+  "description": "A write-back or distill proposal. Applied only by `pctx inbox apply`.",
+  "type": "object",
+  "required": ["type", "action"],
+  "additionalProperties": true,
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": ["add", "update", "supersede"]
+    },
+    "harness": {
+      "type": "string",
+      "enum": [
+        "grok-bot",
+        "claude-code",
+        "cursor",
+        "codex",
+        "gemini",
+        "chatgpt",
+        "manual",
+        "distill"
+      ]
+    },
+    "session_id": { "type": "string" },
+    "type": {
+      "type": "string",
+      "enum": [
+        "fact",
+        "preference",
+        "behavior_rule",
+        "project",
+        "decision",
+        "person",
+        "org",
+        "lesson"
+      ]
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9._-]*$"
+    },
+    "title": { "type": "string" },
+    "permalink": { "type": "string" },
+    "status": {
+      "type": "string",
+      "enum": ["active", "superseded", "expired", "draft"]
+    },
+    "confidence": {
+      "oneOf": [
+        { "type": "string", "enum": ["high", "medium", "low"] },
+        { "type": "number", "minimum": 0, "maximum": 1 }
+      ]
+    },
+    "created_at": { "type": "string" },
+    "updated_at": { "type": "string" },
+    "valid_from": { "type": ["string", "null"] },
+    "valid_until": { "type": ["string", "null"] },
+    "stale_after": { "type": ["string", "null"] },
+    "supersedes": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "superseded_by": { "type": ["string", "null"] },
+    "sources": { "type": "array" },
+    "privacy": {
+      "type": "string",
+      "enum": ["public_ok", "instance_only", "redacted"]
+    },
+    "generated": { "type": "boolean" },
+    "verified": { "type": "boolean" },
+    "core": { "type": "boolean" },
+    "pin": { "type": "boolean" },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "privacy_guess": { "type": "string" },
+    "source_span": { "type": "string" }
+  }
+}

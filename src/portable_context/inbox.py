@@ -1,0 +1,264 @@
+"""Inbox proposals: propose and apply. Apply does not call an LLM."""
+
+from __future__ import annotations
+
+import re
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from portable_context.concept import (
+    dump_frontmatter,
+    load_concepts,
+    parse_concept,
+    split_frontmatter,
+    destination_for,
+)
+from portable_context.rulesync_wrap import permalink_from_id
+from portable_context.scan import load_extra_patterns, redact, redact_data, scan_proposal_text
+from portable_context.schema import validate_frontmatter
+
+CONCEPT_FIELDS = {
+    "type",
+    "id",
+    "title",
+    "permalink",
+    "status",
+    "confidence",
+    "created_at",
+    "updated_at",
+    "valid_from",
+    "valid_until",
+    "stale_after",
+    "supersedes",
+    "superseded_by",
+    "sources",
+    "privacy",
+    "generated",
+    "verified",
+    "core",
+    "pin",
+    "tags",
+}
+
+
+def inbox_dir(instance_root: Path) -> Path:
+    path = instance_root / "inbox"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def propose(
+    instance_root: Path,
+    *,
+    meta: dict[str, Any],
+    body: str,
+    harness: str = "manual",
+    session_id: str | None = None,
+    action: str = "add",
+) -> Path:
+    now = datetime.now(timezone.utc)
+    stamp = now.strftime("%Y-%m-%dT%H%M")
+    harness = harness or "manual"
+    filename = f"{stamp}-{harness}.md"
+    dest = inbox_dir(instance_root) / filename
+    n = 1
+    while dest.exists():
+        n += 1
+        dest = inbox_dir(instance_root) / f"{stamp}-{harness}-{n}.md"
+
+    payload = {
+        "action": action,
+        "harness": harness,
+        "session_id": session_id or "",
+        **meta,
+    }
+    ident = str(payload.get("id") or "")
+    existing = _find_by_id(instance_root, ident) if ident else None
+    creating_new = existing is None and action != "update"
+    if creating_new:
+        if "status" not in payload:
+            payload["status"] = "draft" if action != "add" else "active"
+        if "generated" not in payload:
+            payload["generated"] = True
+        if "verified" not in payload:
+            payload["verified"] = False
+        if "created_at" not in payload:
+            payload["created_at"] = now.date().isoformat()
+        if "privacy" not in payload:
+            payload["privacy"] = "instance_only"
+    if "updated_at" not in payload:
+        payload["updated_at"] = now.date().isoformat()
+    if creating_new and not payload.get("permalink") and payload.get("id"):
+        payload["permalink"] = permalink_from_id(str(payload["id"]))
+    extra = load_extra_patterns(instance_root)
+    payload = redact_data(payload, extra=extra)
+    body = redact(body or "", extra=extra)
+    dest.write_text(dump_frontmatter(payload, body), encoding="utf-8")
+    return dest
+
+
+def _find_by_id(instance_root: Path, ident: str) -> Path | None:
+    for concept in load_concepts(instance_root):
+        if concept.id == ident:
+            return concept.path
+    return None
+
+
+PRESERVE_ON_UPDATE = ("created_at", "generated", "verified", "privacy", "core")
+
+
+def _concept_meta(meta: dict[str, Any], *, update: bool = False) -> dict[str, Any]:
+    out = {k: v for k, v in meta.items() if k in CONCEPT_FIELDS and v is not None}
+    out.pop("action", None)
+    out.pop("harness", None)
+    out.pop("session_id", None)
+    out.pop("privacy_guess", None)
+    out.pop("source_span", None)
+    if not update and "status" not in out:
+        out["status"] = "active"
+    if not update and not out.get("permalink") and out.get("id"):
+        out["permalink"] = permalink_from_id(str(out["id"]))
+    return out
+
+
+def apply_proposal(instance_root: Path, proposal_path: Path) -> Path:
+    raw = proposal_path.read_text(encoding="utf-8")
+    meta, body = split_frontmatter(raw)
+    errors = validate_frontmatter(meta, inbox=True)
+    if errors:
+        raise ValueError("inbox schema validation failed:\n" + "\n".join(errors))
+
+    findings = scan_proposal_text(
+        raw, origin=proposal_path, extra=load_extra_patterns(instance_root)
+    )
+    if findings:
+        raise ValueError(
+            "privacy scan failed; refuse to apply:\n"
+            + "\n".join(f.format() for f in findings)
+        )
+
+    action = str(meta.get("action") or "add")
+    ident = str(meta.get("id") or "")
+    existing = _find_by_id(instance_root, ident) if ident else None
+    updating = action == "update" or (action == "add" and existing is not None)
+    concept_meta = _concept_meta(meta, update=updating)
+    today = datetime.now(timezone.utc).date().isoformat()
+    concept_meta["updated_at"] = today
+    if str(concept_meta.get("status") or meta.get("status") or "") == "draft":
+        concept_meta["status"] = "active"
+
+    if updating:
+        if not existing:
+            raise ValueError(f"cannot update: id {ident!r} not found")
+        old_meta, old_body = split_frontmatter(existing.read_text(encoding="utf-8"))
+        merged = dict(old_meta)
+        for key, value in concept_meta.items():
+            if key in PRESERVE_ON_UPDATE and key not in meta:
+                continue
+            if key == "id":
+                continue
+            merged[key] = value
+        sources = list(old_meta.get("sources") or [])
+        for src in concept_meta.get("sources") or []:
+            if src not in sources:
+                sources.append(src)
+        merged["sources"] = sources
+        merged["id"] = old_meta.get("id") or ident
+        merged["updated_at"] = today
+        if str(merged.get("status") or "") == "draft":
+            merged["status"] = "active"
+        existing.write_text(dump_frontmatter(merged, body or old_body), encoding="utf-8")
+        _archive_proposal(instance_root, proposal_path)
+        return existing
+
+    if action == "supersede":
+        dest = destination_for(concept_meta, instance_root)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        old_ids = [str(x) for x in (meta.get("supersedes") or [])]
+        if ident and ident in old_ids:
+            raise ValueError(
+                f"refusing to supersede: new id {ident!r} equals a superseded id"
+            )
+        if existing is not None:
+            raise ValueError(
+                f"refusing to supersede: new id {ident!r} already exists at {existing}"
+            )
+        if dest.exists():
+            occupying = parse_concept(dest)
+            occ_id = occupying.id if occupying is not None else None
+            if occ_id is None or occ_id not in old_ids:
+                label = occ_id if occ_id is not None else "a different file"
+                raise ValueError(
+                    f"refusing to supersede: {dest} is occupied by {label}"
+                )
+        archive = instance_root / "archive"
+        archive.mkdir(parents=True, exist_ok=True)
+        for old_id in old_ids:
+            old_path = _find_by_id(instance_root, old_id)
+            if not old_path:
+                continue
+            old_meta, old_body = split_frontmatter(old_path.read_text(encoding="utf-8"))
+            old_meta["status"] = "superseded"
+            old_meta["superseded_by"] = ident or None
+            archived = archive / old_path.name
+            n = 1
+            while archived.exists():
+                n += 1
+                archived = archive / f"{old_path.stem}-{n}{old_path.suffix}"
+            archived.write_text(dump_frontmatter(old_meta, old_body), encoding="utf-8")
+            old_path.unlink()
+        dest.write_text(dump_frontmatter(concept_meta, body), encoding="utf-8")
+        _archive_proposal(instance_root, proposal_path)
+        return dest
+
+    dest = destination_for(concept_meta, instance_root)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists() and not existing:
+        occupying = parse_concept(dest)
+        occ_id = occupying.id if occupying is not None else None
+        if occ_id is None or occ_id != ident:
+            label = occ_id if occ_id is not None else "a different file"
+            raise ValueError(f"refusing to write: {dest} is occupied by {label}")
+    dest.write_text(dump_frontmatter(concept_meta, body), encoding="utf-8")
+    _archive_proposal(instance_root, proposal_path)
+    return dest
+
+
+def _archive_proposal(instance_root: Path, proposal_path: Path) -> None:
+    applied = instance_root / "inbox" / "applied"
+    applied.mkdir(parents=True, exist_ok=True)
+    target = applied / proposal_path.name
+    n = 1
+    while target.exists():
+        n += 1
+        target = applied / f"{proposal_path.stem}-{n}{proposal_path.suffix}"
+    shutil.move(str(proposal_path), str(target))
+
+
+_INBOX_STEM = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{4})-(.*)$")
+
+
+def _inbox_sort_key(path: Path) -> tuple[str, str, int]:
+    stem = path.stem
+    match = _INBOX_STEM.match(stem)
+    if not match:
+        return (stem, "", 0)
+    stamp, rest = match.group(1), match.group(2)
+    suffix = re.match(r"^(.*)-(\d+)$", rest)
+    if suffix:
+        return (stamp, suffix.group(1), int(suffix.group(2)))
+    return (stamp, rest, 0)
+
+
+def list_inbox(instance_root: Path) -> list[Path]:
+    folder = instance_root / "inbox"
+    if not folder.is_dir():
+        return []
+    items = [
+        p
+        for p in folder.glob("*.md")
+        if p.is_file() and p.parent.name != "applied"
+    ]
+    return sorted(items, key=_inbox_sort_key)

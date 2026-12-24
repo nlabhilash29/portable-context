@@ -1,0 +1,31 @@
+schema_version: 1
+framework_version: "0.1.0"
+name: my-context
+remote: ""
+default_harness: cursor
+privacy:
+  deny_patterns_extra: []
+compile:
+  core_max_bytes: 24000
+  core_max_lines: 180
+  chatgpt_max_chars: 4900
+providers:
+  default: anthropic
+  anthropic:
+    model: claude-sonnet-4-6
+  openai:
+    model: gpt-6-luna
+  gemini:
+    model: gemini-3.5-flash-lite
+  groq:
+    model: openai/gpt-oss-20b
+  openai_compatible:
+    base_url: http://localhost:11434/v1
+    model: llama3.1
+harnesses:
+  claude-code: { enabled: true, scope: user }
+  cursor: { enabled: true, scope: user }
+  codex: { enabled: false, scope: user }
+  gemini: { enabled: false }
+  chatgpt: { enabled: false }
+  grok-bot: { enabled: false }

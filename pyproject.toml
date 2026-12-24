@@ -1,0 +1,71 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "portable-context"
+version = "0.1.0"
+description = "Git-native, harness-disposable context layer — schema, CLI, skills, and privacy scanners."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [{ name = "Portable Context Contributors" }]
+keywords = ["agents", "context", "skills", "cli"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+  "click>=8.1",
+  "pyyaml>=6.0",
+  "jsonschema>=4.20",
+]
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.2,<2"]
+dev = ["pytest>=8.0", "pre-commit>=3.0", "mcp>=1.2,<2"]
+
+[project.scripts]
+pctx = "portable_context.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/portable_context"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"schema" = "portable_context/data/schema"
+"templates" = "portable_context/data/templates"
+"skills" = "portable_context/data/skills"
+"scanners" = "portable_context/data/scanners"
+"prompts" = "portable_context/data/prompts"
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "/src",
+  "/schema",
+  "/templates",
+  "/skills",
+  "/scanners",
+  "/prompts",
+  "/docs",
+  "/examples",
+  "/tests",
+  "/LICENSE",
+  "/README.md",
+  "/CONTRIBUTING.md",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
