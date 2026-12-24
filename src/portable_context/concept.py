@@ -166,6 +166,7 @@ def load_concepts(root: Path) -> list[Concept]:
         has_symlink_ancestor,
         is_denied_slug,
         is_path_ignored,
+        is_valid_folder_slug,
         project_slug_for,
     )
 
@@ -197,6 +198,8 @@ def load_concepts(root: Path) -> list[Concept]:
         if is_path_ignored(root, resolved):
             continue
         slug = project_slug_for(root, resolved)
+        if slug and not is_valid_folder_slug(slug):
+            continue
         if slug and is_denied_slug(root, slug):
             continue
         if slug and not bundle_is_safe(root, slug):

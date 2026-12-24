@@ -273,16 +273,25 @@ def refuse_symlinks(root: Path, *, dest: Path | None = None) -> None:
 
 
 def project_slug_for(root: Path, path: Path) -> str | None:
+    """Bundle identity is the first directory under ``projects/``.
+
+    Every file under ``projects/<dir>/...`` belongs to bundle ``<dir>``.
+    The only exception is a top-level file such as ``projects/_index.md``.
+    Invalid ``<dir>`` names still return that name so callers can exclude
+    the whole subtree (never treat it as shared core).
+    """
     try:
         rel = Path(path).resolve().relative_to(Path(root).resolve())
     except ValueError:
         return None
-    if len(rel.parts) >= 2 and rel.parts[0] == "projects":
-        slug = rel.parts[1]
-        if slug in RESERVED_PROJECT_NAMES or slug.startswith("_"):
+    if len(rel.parts) < 2 or rel.parts[0] != "projects":
+        return None
+    slug = rel.parts[1]
+    if len(rel.parts) == 2:
+        resolved = Path(path).resolve()
+        if resolved.is_file():
             return None
-        return slug
-    return None
+    return slug
 
 
 def is_valid_folder_slug(slug: str) -> bool:
@@ -299,19 +308,17 @@ def invalid_slug_warning(name: str) -> str:
 
 
 def invalid_project_folders(root: Path) -> list[Path]:
-    """Bundle dirs whose names are not valid slugs (skipped everywhere else)."""
+    """Dirs under ``projects/`` whose names fail the slug grammar.
+
+    Underscore prefixes, dots, commas, and the rest are included so scan
+    can report them and every other path can skip the whole subtree.
+    """
     projects = projects_dir(Path(root).expanduser())
     if projects is None:
         return []
     bad: list[Path] = []
     for child in sorted(projects.iterdir()):
-        if child.is_symlink() or not child.is_dir() or child.name.startswith("."):
-            continue
-        if child.name.startswith("_") or child.name in RESERVED_PROJECT_NAMES:
-            continue
-        ctx = child / "context.md"
-        man = child / "manifest.yaml"
-        if not ctx.is_file() and not man.is_file():
+        if child.is_symlink() or not child.is_dir():
             continue
         if not is_valid_folder_slug(child.name):
             bad.append(child)
@@ -1163,24 +1170,22 @@ def _is_pctx_generated_dest_text(text: str) -> bool:
 
 
 def _contains_slug_section(text: str, slug: str) -> bool:
-    """True when a pctx dest file's header or attached section includes this slug."""
+    """True when the dest header slug list includes this slug.
+
+    Header join/split is ``", "``; slugs cannot contain commas. Body
+    fallbacks are not used: ``projects/atlas`` is a prefix of
+    ``projects/atlas-v2``, and shared CORE often names sibling slugs.
+    """
+    if not is_valid_folder_slug(slug):
+        return False
     body = _pctx_generated_body(text)
     if body is None:
         return False
     first = body.splitlines()[0] if body else ""
-    if first.startswith(PCTX_DEST_HEADER):
-        names = [n.strip() for n in first[len(PCTX_DEST_HEADER) :].split(",")]
-        if slug in names:
-            return True
-    if f"projects/{slug}" in body.replace("\\", "/"):
-        return True
-    if re.search(
-        rf"^## Project:.*(?<![A-Za-z0-9_-]){re.escape(slug)}(?![A-Za-z0-9_-])",
-        body,
-        re.IGNORECASE | re.MULTILINE,
-    ):
-        return True
-    return False
+    if not first.startswith(PCTX_DEST_HEADER):
+        return False
+    names = [n.strip() for n in first[len(PCTX_DEST_HEADER) :].split(",")]
+    return slug in names
 
 
 def _iter_dest_generated_candidates(dest: Path) -> list[Path]:

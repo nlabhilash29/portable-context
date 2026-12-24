@@ -75,7 +75,7 @@
     "pin": { "type": "boolean" },
     "project": {
       "type": "string",
-      "pattern": "^[a-z][a-z0-9._-]*$",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
       "description": "Bundle slug this proposal belongs to."
     },
     "tags": {

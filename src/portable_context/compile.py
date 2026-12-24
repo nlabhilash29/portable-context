@@ -69,6 +69,7 @@ def compile_core(instance: Instance) -> str:
         filter_index_line,
         hidden_core_tokens,
         is_path_ignored,
+        is_valid_folder_slug,
         project_slug_for,
     )
 
@@ -76,6 +77,8 @@ def compile_core(instance: Instance) -> str:
     visible: list[Concept] = []
     for concept in active:
         slug = project_slug_for(instance.root, concept.path)
+        if slug and not is_valid_folder_slug(slug):
+            continue
         if slug and bundle_omitted_from_export(instance.root, slug):
             continue
         visible.append(concept)

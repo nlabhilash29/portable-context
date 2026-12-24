@@ -11,6 +11,7 @@ from portable_context.bundle import (
     is_denied_slug,
     is_exportable,
     is_path_ignored,
+    is_valid_folder_slug,
     knowledge_index,
     list_project_slugs,
     load_manifest,
@@ -102,6 +103,8 @@ def _concept_visible(root: Path, concept: Concept, allowed: set[str] | None) -> 
     slug = project_slug_for(root, concept.path)
     if slug is None:
         return True
+    if not is_valid_folder_slug(slug):
+        return False
     if allowed is None:
         return False
     return slug in allowed
