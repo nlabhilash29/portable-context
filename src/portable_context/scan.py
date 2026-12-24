@@ -94,9 +94,7 @@ _AUTH_KEY = r"authorization"
 _REDACTED_PLACEHOLDER_RE = re.compile(
     r"^\[REDACTED:[a-z0-9_]+(?::[a-z0-9_]+)*\]$"
 )
-_REDACTED_ANYWHERE_RE = re.compile(
-    r"\[REDACTED:[a-z0-9_]+(?::[a-z0-9_]+)*\]"
-)
+_REDACT_FIXPOINT_CAP = 4
 _YAML_NODE_PROP_RE = re.compile(
     r"[&*][A-Za-z0-9_-]+|!!?[A-Za-z0-9_-]+|!<[^>\s]+>"
 )
@@ -959,7 +957,7 @@ def _shape_might_be_cred(inner: str) -> bool:
                 has_upper = True
             else:
                 has_lower = True
-        if has_digit and has_letter and n >= 8:
+        if has_digit and has_letter and n >= 7:
             return True
         if n >= 10 and has_upper and has_lower:
             return True
@@ -1093,7 +1091,7 @@ def _word_is_credential_like(token: str) -> bool:
             continue
         if cand.isdigit() and 6 <= len(cand) <= 8:
             return True
-        if len(cand) >= 8 and re.search(r"[A-Za-z]", cand) and re.search(r"\d", cand):
+        if len(cand) >= 7 and re.search(r"[A-Za-z]", cand) and re.search(r"\d", cand):
             return True
         if len(cand) >= 10 and re.search(r"[A-Z]", cand) and re.search(r"[a-z]", cand):
             return True
@@ -1128,29 +1126,26 @@ def _looks_like_continued_value(stripped: str) -> bool:
 def _run_has_leftover_cred(raw: str) -> bool:
     """True when a leftover token (glued or split) is credential-like.
 
-    Own ``[REDACTED:…]`` markers are peeled first so a second pass does not
-    treat ``null\\n[REDACTED:…]`` as leftover just because the marker is mixed-case.
-    The glued run is then judged as 5adff07 did (including a leading ``\\t``).
+    The glued run is judged as 5adff07 did: no marker stripping, including a
+    leading ``\\t``. A leftover ``swordfish\\n[REDACTED:…]`` stays mixed-case.
     """
-    peeled = _REDACTED_ANYWHERE_RE.sub("", raw)
-    stripped_tok = peeled.strip().strip("'\"").lstrip(":=").strip().rstrip(".,;")
+    stripped_tok = raw.strip().strip("'\"").lstrip(":=").strip().rstrip(".,;")
     redacted_tok = _lstrip_json_ws_escapes(stripped_tok)
     if (
         not stripped_tok
         or _is_placeholder_secret(raw)
         or _is_placeholder_secret(stripped_tok)
-        or _is_placeholder_secret(redacted_tok)
         or _REDACTED_PLACEHOLDER_RE.fullmatch(raw.strip().rstrip(".,;"))
         or _REDACTED_PLACEHOLDER_RE.fullmatch(stripped_tok)
         or _REDACTED_PLACEHOLDER_RE.fullmatch(redacted_tok)
         or _alnum_core(redacted_tok).upper().startswith("REDACTED:")
     ):
         return False
-    opt_parts = _dash_option_parts(peeled) or _dash_option_parts(raw)
+    opt_parts = _dash_option_parts(raw)
     if opt_parts is not None:
         name, val = opt_parts
         return _cli_option_is_leftover_cred(name, val)
-    stripped = _strip_leftover_token(peeled)
+    stripped = _strip_leftover_token(raw)
     return bool(stripped and _word_is_credential_like(stripped))
 
 
@@ -1700,7 +1695,6 @@ def _collect_spans(
             has_rest_cred = first_rest is not None or cut
             if token == "\\" and not has_rest_cred:
                 continue
-            # JSON-escaped newline then a redacted span: unescaped view owns it.
             tok_view = _lstrip_json_ws_escapes(token.strip().strip("'\""))
             if tok_view.startswith("[REDACTED:") and (
                 "\\n" in token or "\\r" in token or "\\t" in token
@@ -1708,7 +1702,8 @@ def _collect_spans(
                 continue
             # Value after a JSON-escaped newline: the unescaped walker owns it.
             # Keep matches whose token itself contains an escaped newline.
-            if ("\\n" in raw or "\\r" in raw) and "\\n" not in token and "\\r" not in token:
+            # ``\\r`` is not a walker line break, so leftover still judges it.
+            if "\\n" in raw and "\\n" not in token:
                 continue
             if "\n" in raw or "\\n" in raw:
                 if token == "-" or _MAPPING_CHILD_RE.match(token):
@@ -1716,13 +1711,18 @@ def _collect_spans(
             if kind is not None:
                 if has_rest_cred:
                     start = end if first_rest is None else first_rest
-                    rest_view = _lstrip_json_ws_escapes(
-                        piece[start:line_end].lstrip(" \t")
-                    )
-                    if not rest_view.startswith("[REDACTED:"):
-                        add(start, line_end, "password_assignment")
+                    add(start, line_end, "password_assignment")
                 continue
+            rest = piece[end:line_end]
             if has_rest_cred or cut:
+                end = line_end
+            elif (
+                rest.strip().strip(")}],\"'")
+                and "\\n" not in rest
+                and "\\r" not in rest
+                and "\\n" not in token
+                and "\\r" not in token
+            ):
                 end = line_end
             add(match.start(), end, "password_assignment")
         for match in PASSWORD_FLAG_RE.finditer(piece):
@@ -1922,27 +1922,6 @@ def sensitive_spans(
                 continue
             ostart = orig_map[start]
             oend = orig_map[end]
-            # If the span starts on a decoded JSON newline/tab, leave the
-            # ``\\n`` / ``\\t`` in the original so a second pass stays stable.
-            if (
-                start < len(unesc)
-                and unesc[start] in "\n\r\t"
-                and ostart + 1 < len(text)
-                and text[ostart] == "\\"
-                and text[ostart + 1] in "nrt"
-            ):
-                ostart += 2
-            # Mirror at the exclusive end: a trailing decoded escape is the
-            # next original line's ``\\n`` / ``\\r`` / ``\\t``, outside the body.
-            while (
-                end > start
-                and unesc[end - 1] in "\n\r\t"
-                and oend >= 2
-                and text[oend - 2] == "\\"
-                and text[oend - 1] in "nrt"
-            ):
-                end -= 1
-                oend = orig_map[end]
             if ostart < oend:
                 spans.append((ostart, oend, rule))
     return _collapse_spans(spans)
@@ -1964,10 +1943,82 @@ def _redact_join(text: str, spans: list[tuple[int, int, str]]) -> str:
     return "".join(parts)
 
 
+def _needs_another_pass(text: str) -> bool:
+    """True when a later pass might still hide leftovers next to markers."""
+    if "[REDACTED:" not in text:
+        return False
+    if "\\n[REDACTED:" in text or "\\r[REDACTED:" in text or "\\t[REDACTED:" in text:
+        return True
+    if PASSWORD_KEY_LINE_RE.search(text) is not None:
+        return True
+    if PASSWORD_ASSIGN_RE.search(text) is not None:
+        return True
+    return False
+
+
+def _join_mapped(
+    text: str,
+    spans: list[tuple[int, int, str]],
+    to_orig: list[int | None],
+) -> tuple[str, list[int | None]]:
+    parts: list[str] = []
+    nxt_map: list[int | None] = []
+    last = 0
+    for start, end, rule in spans:
+        if start < last:
+            continue
+        parts.append(text[last:start])
+        nxt_map.extend(to_orig[last:start])
+        marker = f"[REDACTED:{rule}]"
+        parts.append(marker)
+        nxt_map.extend([None] * len(marker))
+        last = max(last, end)
+    parts.append(text[last:])
+    nxt_map.extend(to_orig[last:])
+    return "".join(parts), nxt_map
+
+
+def _redact_until_stable(
+    text: str, extra: list[re.Pattern[str]]
+) -> tuple[str, list[tuple[int, int, str]], list[tuple[int, int, str]]]:
+    """Apply single-pass redaction until the output stops changing.
+
+    Each pass can only add ``[REDACTED:…]`` markers. Returns the final text,
+    first-pass spans, and the union of original-coordinate spans so excerpts
+    match the final decision.
+    """
+    first = sensitive_spans(text, extra=extra)
+    if not first:
+        return text, [], []
+    union: list[tuple[int, int, str]] = list(first)
+    cur, to_orig = _join_mapped(text, first, list(range(len(text))))
+    for _ in range(_REDACT_FIXPOINT_CAP - 1):
+        if cur == text or not _needs_another_pass(cur):
+            break
+        spans = sensitive_spans(cur, extra=extra)
+        if not spans:
+            break
+        for start, end, rule in spans:
+            mapped = [
+                orig
+                for i in range(start, min(end, len(to_orig)))
+                if (orig := to_orig[i]) is not None
+            ]
+            if mapped:
+                union.append((min(mapped), max(mapped) + 1, rule))
+        nxt, nxt_map = _join_mapped(cur, spans, to_orig)
+        if nxt == cur:
+            break
+        cur = nxt
+        to_orig = nxt_map
+    return cur, first, _collapse_spans(union)
+
+
 def findings_from_text(
     path: Path, text: str, extra: list[re.Pattern[str]] | None = None
 ) -> list[Finding]:
-    spans = sensitive_spans(text, extra=extra)
+    extra = extra or []
+    _final, spans, mask = _redact_until_stable(text, extra)
     if not spans:
         return []
     starts = [0]
@@ -1977,7 +2028,7 @@ def findings_from_text(
     findings: list[Finding] = []
     for start, end, rule in spans:
         line = bisect.bisect_right(starts, start)
-        excerpt = _first_line_excerpt(text, start, end, rule, spans)
+        excerpt = _first_line_excerpt(text, start, end, rule, mask or spans)
         findings.append(
             Finding(
                 path=path,
@@ -2132,7 +2183,8 @@ def redact(
         return text
     if extra is None:
         extra = load_extra_patterns(instance_root)
-    return _redact_join(text, sensitive_spans(text, extra=extra))
+    out, _first, _union = _redact_until_stable(text, extra)
+    return out
 
 
 def redact_data(
