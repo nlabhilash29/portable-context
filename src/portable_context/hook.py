@@ -66,6 +66,9 @@ def enqueue(
     instance = resolve_instance(instance_path)
     if instance is None:
         return None
+    from portable_context.bundle import refuse_symlinks
+
+    refuse_symlinks(instance)
     now = datetime.now(timezone.utc)
     extra = load_extra_patterns(instance)
     if payload_text is None:

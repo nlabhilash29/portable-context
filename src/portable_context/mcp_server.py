@@ -50,7 +50,7 @@ def build_server(
 
     @server.tool(annotations=_READ)
     def get_core() -> str:
-        """Return compiled CORE.md, compiling first if stale."""
+        """Return CORE compiled in memory from the live instance. Never reads CORE.md."""
         return _checked(root, "get_core", mcp_tools.get_core(root))
 
     @server.tool(annotations=_READ)

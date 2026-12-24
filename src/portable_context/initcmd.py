@@ -39,6 +39,10 @@ def init_instance(
     force: bool = False,
 ) -> Path:
     dest = (dest or default_home()).expanduser().resolve()
+    if dest.exists():
+        from portable_context.bundle import refuse_symlinks
+
+        refuse_symlinks(dest)
     if dest.exists() and any(dest.iterdir()) and not force:
         raise SystemExit(f"refusing to init into non-empty directory {dest} (pass --force to overwrite template files)")
     dest.mkdir(parents=True, exist_ok=True)
@@ -127,6 +131,16 @@ def _ensure_initial_commit(path: Path) -> None:
 
 def create_private_github_repo(path: Path, repo: str) -> None:
     """Create a private GitHub repo from the instance via ``gh``. Never used for the public template."""
+    head = subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    if head.returncode == 0:
+        raise SystemExit(
+            "refusing --github: the instance already has git commits. "
+            "Scan history (`pctx scan`) and push by hand."
+        )
     if shutil.which("gh") is None:
         raise SystemExit(
             "gh is not installed. Install GitHub CLI, then: "

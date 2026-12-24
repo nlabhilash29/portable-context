@@ -64,7 +64,22 @@ def compile_core(instance: Instance) -> str:
     max_lines = int(cfg.get("core_max_lines") or CORE_MAX_LINES_DEFAULT)
     max_bytes = int(cfg.get("core_max_bytes") or CORE_MAX_BYTES_DEFAULT)
 
+    from portable_context.bundle import (
+        bundle_omitted_from_export,
+        filter_index_line,
+        hidden_core_tokens,
+        is_path_ignored,
+        project_slug_for,
+    )
+
     active = [c for c in instance.concepts if _active(c)]
+    visible: list[Concept] = []
+    for concept in active:
+        slug = project_slug_for(instance.root, concept.path)
+        if slug and bundle_omitted_from_export(instance.root, slug):
+            continue
+        visible.append(concept)
+    active = visible
     active.sort(key=lambda c: (c.type, c.id or c.path.name))
 
     identity = [c for c in active if c.type == "fact" and (c.meta.get("core") or "identity" in c.id)]
@@ -80,38 +95,7 @@ def compile_core(instance: Instance) -> str:
     pinned_decisions = pinned_decisions[:3]
     projects = [c for c in active if c.type == "project"]
 
-    from portable_context.bundle import (
-        BundleError,
-        bundle_is_ignored,
-        filter_index_line,
-        hidden_core_tokens,
-        is_denied_slug,
-        is_exportable,
-        is_path_ignored,
-        load_manifest,
-        project_slug_for,
-    )
-
     hidden = hidden_core_tokens(instance.root)
-    kept = []
-    for concept in projects:
-        slug = project_slug_for(instance.root, concept.path)
-        if slug and (
-            is_denied_slug(instance.root, slug)
-            or bundle_is_ignored(instance.root, slug)
-            or slug.casefold() in hidden
-        ):
-            continue
-        if slug:
-            try:
-                if not is_exportable(load_manifest(instance.root, slug)):
-                    continue
-            except BundleError:
-                continue
-        elif not is_exportable(concept.privacy):
-            continue
-        kept.append(concept)
-    projects = kept
 
     index_path = instance.root / "projects" / "_index.md"
     if (
@@ -258,7 +242,8 @@ def validate_instance(instance: Instance) -> list[str]:
     return errors
 
 
-def compile_instance(root: Path) -> dict[str, Path]:
+def core_markdown(root: Path) -> str:
+    """Compile CORE from the live instance in memory. Never reads CORE.md from disk."""
     from portable_context.bundle import refuse_symlinks
 
     refuse_symlinks(Path(root))
@@ -267,6 +252,25 @@ def compile_instance(root: Path) -> dict[str, Path]:
     if errors:
         raise ValueError("schema validation failed:\n" + "\n".join(errors))
     core = compile_core(instance)
+    extra = load_extra_patterns(instance.root)
+    findings = findings_from_text(Path("CORE.md"), core, extra=extra)
+    if findings:
+        raise ValueError(
+            "privacy scan failed; refuse to compile:\n"
+            + "\n".join(f.format() for f in findings)
+        )
+    return core
+
+
+def compile_instance(root: Path) -> dict[str, Path]:
+    from portable_context.bundle import refuse_symlinks
+
+    refuse_symlinks(Path(root))
+    instance = load_instance(root)
+    errors = validate_instance(instance)
+    if errors:
+        raise ValueError("schema validation failed:\n" + "\n".join(errors))
+    core = core_markdown(root)
     max_chars = int((instance.config.get("compile") or {}).get("chatgpt_max_chars") or CHATGPT_MAX_CHARS_DEFAULT)
     chatgpt = chatgpt_slice(core, max_chars=max_chars)
     rule_md = rulesync_rule_markdown(core)

@@ -69,7 +69,9 @@ def import_conversation(
     source = Path(source).expanduser().resolve()
     if not source.is_file():
         raise ValueError(f"import source is not a file: {source}")
-    from portable_context.bundle import is_denied_slug
+    from portable_context.bundle import is_denied_slug, refuse_symlinks
+
+    refuse_symlinks(instance_root)
 
     slug = (project or "").strip()
     if not slug:
@@ -110,6 +112,9 @@ def propose(
     session_id: str | None = None,
     action: str = "add",
 ) -> Path:
+    from portable_context.bundle import refuse_symlinks
+
+    refuse_symlinks(Path(instance_root).expanduser().resolve())
     now = datetime.now(timezone.utc)
     stamp = now.strftime("%Y-%m-%dT%H%M")
     harness = harness or "manual"
@@ -178,6 +183,9 @@ def _concept_meta(meta: dict[str, Any], *, update: bool = False) -> dict[str, An
 def apply_proposal(
     instance_root: Path, proposal_path: Path, *, project: str | None = None
 ) -> Path:
+    from portable_context.bundle import refuse_symlinks
+
+    refuse_symlinks(Path(instance_root).expanduser().resolve())
     raw = proposal_path.read_text(encoding="utf-8")
     meta, body = split_frontmatter(raw)
     errors = validate_frontmatter(meta, inbox=True)
@@ -315,6 +323,9 @@ def _inbox_sort_key(path: Path) -> tuple[str, str, int]:
 
 
 def list_inbox(instance_root: Path, *, project: str | None = None) -> list[Path]:
+    from portable_context.bundle import refuse_symlinks
+
+    refuse_symlinks(Path(instance_root).expanduser().resolve())
     folder = instance_root / "inbox"
     if not folder.is_dir():
         return []

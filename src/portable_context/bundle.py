@@ -638,10 +638,10 @@ def _context_slice(root: Path, slug: str, max_bytes: int) -> str:
 
 
 def _core_stub(root: Path, max_bytes: int = 8000) -> str:
-    core = Path(root) / "CORE.md"
-    if core.is_file():
-        return _fit_bytes(core.read_text(encoding="utf-8"), max_bytes, pointer="CORE.md")
-    return "_Core not compiled. Run `pctx compile`._\n"
+    from portable_context.compile import core_markdown
+
+    core = core_markdown(root)
+    return _fit_bytes(core, max_bytes, pointer="CORE.md")
 
 
 def render_bundle_markdown(
@@ -952,6 +952,41 @@ def validate_pull(
     return names
 
 
+_OWNED_DEST_PARENT = {
+    "claude-project": "claude-project",
+    "chatgpt-project": "chatgpt-project",
+    "grok": "grok-project",
+    "grok-bot": "skills",
+}
+
+
+def _remove_owned_dest_outputs(dest: Path, slugs: list[str], harnesses: list[str]) -> None:
+    """Delete dest folders this pull owns for the requested slugs/harnesses.
+
+    ``refuse_symlinks`` must already have run on dest. Never follows links.
+    """
+    dest = Path(dest).resolve()
+    for slug in slugs:
+        if not slug or slug in {".", ".."} or "/" in slug or "\\" in slug:
+            continue
+        for harness in harnesses:
+            parent = _OWNED_DEST_PARENT.get(harness)
+            if not parent:
+                continue
+            folder = dest / parent / slug
+            try:
+                resolved = folder.resolve() if folder.exists() else folder
+                resolved.relative_to(dest)
+            except ValueError as exc:
+                raise BundleError(f"refusing dest path outside dest: {folder}") from exc
+            if folder.is_symlink():
+                raise BundleError(f"refusing to delete symlink {folder}")
+            if folder.is_dir():
+                shutil.rmtree(folder)
+            elif folder.is_file():
+                folder.unlink()
+
+
 def write_dest_render(
     root: Path,
     slugs: list[str],
@@ -970,6 +1005,7 @@ def write_dest_render(
     dest.mkdir(parents=True, exist_ok=True)
     extra = load_extra_patterns(root)
     harnesses = names
+    _remove_owned_dest_outputs(dest, slugs, harnesses)
     written: list[Path] = []
 
     workdir = [h for h in harnesses if h in WORKDIR_HARNESSES]
@@ -1025,11 +1061,7 @@ def pull_projects(
     harnesses: list[str] | None = None,
     dry_run: bool = False,
 ) -> list[Path]:
-    from portable_context.compile import compile_instance
-
     validate_pull(root, slugs, dest, harnesses)
-    if not dry_run:
-        compile_instance(root)
     return write_dest_render(root, slugs, dest, harnesses=harnesses, dry_run=dry_run)
 
 
@@ -1469,6 +1501,7 @@ def import_bundle(
 def link_projects(root: Path, source_slug: str, into_slug: str) -> Manifest:
     """Read-only attach of ``source_slug`` onto ``into_slug``."""
     root = Path(root).expanduser().resolve()
+    refuse_symlinks(root)
     if is_denied_slug(root, source_slug) or is_denied_slug(root, into_slug):
         raise BundleError("refusing to link a denied project")
     slugs = list_project_slugs(root, include_denied=True)

@@ -72,11 +72,14 @@ def init(repo: str | None, dest: str | None, force: bool, github: bool) -> None:
     """Create a new instance from templates/instance (no personal data)."""
     if github and not repo:
         raise click.ClickException("--github requires --repo owner/name")
-    path = init_instance(
-        dest=Path(dest) if dest else None,
-        repo=repo,
-        force=force,
-    )
+    try:
+        path = init_instance(
+            dest=Path(dest) if dest else None,
+            repo=repo,
+            force=force,
+        )
+    except BundleError as exc:
+        raise click.ClickException(str(exc)) from exc
     click.echo(f"initialized instance at {path}")
     click.echo("next: edit profile/working-style.md, then `pctx compile && pctx install --harness cursor`")
     if github and repo:
@@ -209,7 +212,7 @@ def scan(root: str | None, public: bool) -> None:
     target = Path(root).expanduser().resolve() if root else (default_public_root() if public else Path.cwd())
     try:
         findings = scan_tree(target, public=public)
-    except ValueError as exc:
+    except (ValueError, BundleError) as exc:
         raise click.ClickException(str(exc)) from exc
     if not findings:
         click.echo(f"scan {'--public ' if public else ''}clean: {target}")
@@ -327,7 +330,10 @@ def inbox_propose(
         propose_body = body or title
     else:
         propose_body = body or ""
-    dest = propose(root, meta=meta, body=propose_body, harness=harness, session_id=session_id, action=action)
+    try:
+        dest = propose(root, meta=meta, body=propose_body, harness=harness, session_id=session_id, action=action)
+    except BundleError as exc:
+        raise click.ClickException(str(exc)) from exc
     click.echo(str(dest))
 
 
@@ -343,7 +349,10 @@ def inbox_apply(
     root = _instance_path(Path(instance_path) if instance_path else None)
     paths: list[Path]
     if apply_all:
-        paths = list_inbox(root, project=project)
+        try:
+            paths = list_inbox(root, project=project)
+        except BundleError as exc:
+            raise click.ClickException(str(exc)) from exc
     elif proposal:
         paths = [Path(proposal).expanduser().resolve()]
     else:
@@ -355,7 +364,7 @@ def inbox_apply(
     for path in paths:
         try:
             dest = apply_proposal(root, path, project=project)
-        except (ValueError, yaml.YAMLError) as exc:
+        except (ValueError, yaml.YAMLError, BundleError) as exc:
             if apply_all:
                 click.echo(f"failed {path.name}: {exc}", err=True)
                 failed += 1
@@ -397,7 +406,10 @@ def inbox_import(
 @click.option("--project", "project", default=None, help="Only list proposals for this bundle.")
 def inbox_list(instance_path: str | None, project: str | None) -> None:
     root = _instance_path(Path(instance_path) if instance_path else None)
-    items = list_inbox(root, project=project)
+    try:
+        items = list_inbox(root, project=project)
+    except BundleError as exc:
+        raise click.ClickException(str(exc)) from exc
     if not items:
         click.echo("inbox empty")
         return
@@ -428,7 +440,7 @@ def distill(
             model=model,
             base_url=base_url,
         )
-    except MissingKeyError as exc:
+    except (MissingKeyError, BundleError) as exc:
         click.echo(str(exc), err=True)
         raise SystemExit(1) from exc
     click.echo(f"wrote {len(written)} inbox proposal(s)")
@@ -445,10 +457,13 @@ def hook() -> None:
 @click.option("--harness", default="unknown")
 @click.option("--path", "instance_path", type=click.Path(), default=None)
 def hook_enqueue_cmd(harness: str, instance_path: str | None) -> None:
-    dest = hook_enqueue(
-        harness=harness,
-        instance_path=Path(instance_path) if instance_path else None,
-    )
+    try:
+        dest = hook_enqueue(
+            harness=harness,
+            instance_path=Path(instance_path) if instance_path else None,
+        )
+    except BundleError as exc:
+        raise click.ClickException(str(exc)) from exc
     if dest is not None:
         click.echo(str(dest))
 
@@ -474,6 +489,12 @@ def _mcp_run(
             f"MCP SDK import failed (need mcp>=1.2,<2): {exc}"
         ) from exc
     root = _instance_path(Path(instance_path) if instance_path else None)
+    from portable_context.bundle import refuse_symlinks
+
+    try:
+        refuse_symlinks(root)
+    except BundleError as exc:
+        raise click.ClickException(str(exc)) from exc
     if not http:
         run_stdio(root)
         return

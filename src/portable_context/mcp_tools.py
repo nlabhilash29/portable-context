@@ -20,6 +20,16 @@ from portable_context.bundle import (
     safe_read_bundle_file,
     visible_attach,
 )
+from portable_context.compile import core_markdown
+from portable_context.concept import (
+    Concept,
+    is_inside,
+    load_concepts,
+    load_instance,
+)
+from portable_context.inbox import _find_by_id, propose
+from portable_context.scan import findings_from_text, load_extra_patterns
+from portable_context.schema import validate_frontmatter
 
 INSTANCE_ONLY_HTTP_ENV = "PCTX_MCP_SERVE_INSTANCE_ONLY"
 
@@ -35,19 +45,7 @@ def _http_serves_instance_only() -> bool:
 
 def _refuse_instance_only(http: bool, privacy: str) -> bool:
     return bool(http) and not is_exportable(privacy) and not _http_serves_instance_only()
-from portable_context.compile import compile_instance
-from portable_context.concept import (
-    GENERATED_DIR_NAMES,
-    SKIP_NAMES,
-    Concept,
-    is_inside,
-    iter_markdown_files,
-    load_concepts,
-    load_instance,
-)
-from portable_context.inbox import _find_by_id, propose
-from portable_context.scan import findings_from_text, load_extra_patterns
-from portable_context.schema import validate_frontmatter
+
 
 SEARCH_CAP = 20
 
@@ -136,8 +134,6 @@ def get_project_context(
 ) -> dict[str, Any]:
     root = Path(instance_root).expanduser().resolve()
     refuse_symlinks(root)
-    if _core_stale(root):
-        compile_instance(root)
     if is_denied_slug(root, project):
         raise PermissionError(f"project {project!r} is denied")
     if project not in list_project_slugs(root, include_denied=True):
@@ -172,22 +168,6 @@ def get_project_context(
     }
 
 
-def _core_stale(root: Path) -> bool:
-    core = root / "CORE.md"
-    if not core.is_file():
-        return True
-    mtime = core.stat().st_mtime
-    for path in iter_markdown_files(root):
-        rel = path.relative_to(root)
-        if rel.name in SKIP_NAMES:
-            continue
-        if rel.parts and rel.parts[0] in GENERATED_DIR_NAMES:
-            continue
-        if path.stat().st_mtime > mtime:
-            return True
-    return False
-
-
 def _observations(body: str) -> str:
     lines: list[str] = []
     in_obs = False
@@ -205,12 +185,10 @@ def _observations(body: str) -> str:
 
 
 def get_core(instance_root: Path) -> str:
-    """Return compiled CORE.md, compiling first if it is missing or stale."""
+    """Return CORE compiled in memory from the live instance. Never reads CORE.md."""
     root = Path(instance_root).expanduser().resolve()
     refuse_symlinks(root)
-    if _core_stale(root):
-        compile_instance(root)
-    return (root / "CORE.md").read_text(encoding="utf-8")
+    return core_markdown(root)
 
 
 def search_context(
