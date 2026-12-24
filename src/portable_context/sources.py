@@ -14,7 +14,7 @@ from typing import Any, Iterable, Iterator
 
 import yaml
 
-from portable_context.concept import load_context_yaml, split_frontmatter
+from portable_context.concept import split_frontmatter
 from portable_context.inbox import propose
 from portable_context.scan import load_extra_patterns, redact, scan_proposal_text
 from portable_context.schema import validate_frontmatter
@@ -108,27 +108,19 @@ def sources_lock(instance_root: Path) -> Iterator[None]:
 
 
 def auto_approve_enabled(instance_root: Path) -> bool:
-    """Opt-in; off unless ``sync.auto_approve`` or sources.yaml says true."""
+    """Opt-in; off unless ``sync.auto_approve`` is true."""
     from portable_context.config import load_instance_config
 
-    if load_instance_config(instance_root).auto_approve is True:
-        return True
-    cfg = load_context_yaml(instance_root)
-    sync = cfg.get("sync") if isinstance(cfg.get("sync"), dict) else {}
-    if sync.get("auto_approve") is True:
-        return True
-    data = load_sources_doc(instance_root)
-    return data.get("auto_approve") is True
+    return load_instance_config(instance_root).auto_approve is True
 
 
 def load_sources_doc(instance_root: Path) -> dict[str, Any]:
     path = sources_path(instance_root)
     if not path.is_file():
-        return {"auto_approve": False, "entries": []}
+        return {"entries": []}
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         raise SourcesError(f"{path} must be a YAML mapping")
-    data.setdefault("auto_approve", False)
     data.setdefault("entries", [])
     if not isinstance(data["entries"], list):
         raise SourcesError("sources.yaml entries must be a list")
@@ -184,8 +176,6 @@ def merge_entry_progress(instance_root: Path, progress: dict[str, SourceEntry]) 
 def save_entries(
     instance_root: Path,
     entries: list[SourceEntry],
-    *,
-    auto_approve: bool | None = None,
 ) -> Path:
     from portable_context.bundle import refuse_symlinks
 
@@ -193,9 +183,8 @@ def save_entries(
     refuse_symlinks(root, contents=False)
     root = root.resolve()
     path = sources_path(root)
-    doc = load_sources_doc(root) if path.is_file() else {"auto_approve": False, "entries": []}
-    if auto_approve is not None:
-        doc["auto_approve"] = bool(auto_approve)
+    doc = load_sources_doc(root) if path.is_file() else {"entries": []}
+    doc.pop("auto_approve", None)
     doc["entries"] = [
         {
             "id": e.id,

@@ -567,6 +567,33 @@ def test_schedule_appends_missing_section_byte_for_byte(tmp_path: Path) -> None:
     assert path.read_bytes() == before_flow
 
 
+def test_schedule_refuses_unparseable_context_yaml(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    path = root / "context.yaml"
+    wf = root / ".github" / "workflows" / "pctx-sync.yml"
+    path.write_text("sync: [\n  broken\n", encoding="utf-8")
+    before_cfg = path.read_bytes()
+    before_wf = wf.read_bytes()
+    with pytest.raises(ConfigError, match="cannot parse context.yaml"):
+        apply_schedule_updates(root, cadence="weekly")
+    assert path.read_bytes() == before_cfg
+    assert wf.read_bytes() == before_wf
+    with pytest.raises(ConfigError, match="cannot parse context.yaml"):
+        apply_sources_schedule_updates(root, cadence="weekly")
+    assert path.read_bytes() == before_cfg
+    runner = CliRunner()
+    result = runner.invoke(main, ["sync", "schedule", "weekly", "--path", str(root)])
+    assert result.exit_code != 0
+    assert "cannot parse context.yaml" in result.output
+    assert "Traceback" not in result.output
+    src = runner.invoke(main, ["sources", "schedule", "weekly", "--path", str(root)])
+    assert src.exit_code != 0
+    assert "cannot parse context.yaml" in src.output
+    assert "Traceback" not in src.output
+    assert path.read_bytes() == before_cfg
+    assert wf.read_bytes() == before_wf
+
+
 def test_schedule_refuses_yaml_document_end_marker(tmp_path: Path) -> None:
     root = _inst(tmp_path)
     path = root / "context.yaml"

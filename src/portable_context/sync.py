@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import subprocess
@@ -42,11 +41,6 @@ def _norm_text(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").lower()).strip()
 
 
-def fingerprint(title: str, body: str) -> str:
-    norm = _norm_text(f"{title}\n{body}")
-    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:20]
-
-
 def near_identical(
     a_title: str,
     a_body: str,
@@ -55,26 +49,27 @@ def near_identical(
     *,
     min_chars: int = 40,
 ) -> bool:
-    """True when two entries are the same text or one contains the other (long overlap)."""
+    """True when normalized title plus body is exactly equal."""
+    del min_chars
     a = _norm_text(f"{a_title}\n{a_body}")
     b = _norm_text(f"{b_title}\n{b_body}")
     if not a or not b:
         return False
-    if a == b:
-        return True
-    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
-    if shorter in longer and len(shorter) >= min_chars:
-        return True
-    return fingerprint(a_title, a_body) == fingerprint(b_title, b_body)
+    return a == b
 
 
-def _existing_concept_texts(root: Path) -> list[tuple[str, str]]:
+def _existing_concepts(root: Path) -> tuple[dict[str, tuple[str, str]], list[tuple[str, str]]]:
     from portable_context.concept import iter_on_disk_concepts
 
-    out: list[tuple[str, str]] = []
+    by_id: dict[str, tuple[str, str]] = {}
+    texts: list[tuple[str, str]] = []
     for concept in iter_on_disk_concepts(root):
-        out.append((concept.title or "", concept.body or ""))
-    return out
+        title, body = concept.title or "", concept.body or ""
+        texts.append((title, body))
+        ident = (concept.id or "").strip()
+        if ident:
+            by_id[ident] = (title, body)
+    return by_id, texts
 
 
 def _proposal_text(path: Path) -> tuple[dict[str, Any], str]:
@@ -238,8 +233,7 @@ def run_sync(
     if commit and (approved or inst_cfg.retention_days is not None):
         require_git_identity(root)
 
-    existing = _existing_concept_texts(root)
-    batch_seen: list[tuple[str, str]] = []
+    existing_by_id, existing_texts = _existing_concepts(root)
     extra = load_extra_patterns(root)
     touched: list[Path] = []
     for path in approved:
@@ -251,9 +245,17 @@ def run_sync(
                 "privacy scan failed; refuse to sync:\n" + listing
             )
         title = str(meta.get("title") or "")
-        if any(
+        ident = str(meta.get("id") or "").strip()
+        prior = existing_by_id.get(ident) if ident else None
+        if prior is not None:
+            if near_identical(
+                title, body, prior[0], prior[1], min_chars=inst_cfg.dedupe_min_chars
+            ):
+                result.skipped_dupes.append(path)
+                continue
+        elif any(
             near_identical(title, body, t, b, min_chars=inst_cfg.dedupe_min_chars)
-            for t, b in existing + batch_seen
+            for t, b in existing_texts
         ):
             result.skipped_dupes.append(path)
             continue
@@ -266,8 +268,9 @@ def run_sync(
             result.failed.append((path, str(exc)))
             continue
         result.applied.append(dest)
-        batch_seen.append((title, body))
-        existing.append((title, body))
+        existing_texts.append((title, body))
+        if ident:
+            existing_by_id[ident] = (title, body)
 
     post = scan_tree(root)
     if post:

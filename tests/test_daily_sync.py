@@ -215,6 +215,33 @@ def test_sync_dedupes_near_identical(jordan: Path) -> None:
     assert not (jordan / "projects" / "atlas" / "knowledge" / "lesson.dup-b.md").exists()
 
 
+def test_sync_applies_extended_body_for_existing_id(jordan: Path) -> None:
+    body = "We decided the warehouse freshness blocker stays at six hours."
+    first = _approved(jordan, ident="lesson.extend-me", title="Freshness", body=body)
+    apply_proposal(jordan, first)
+    dest = jordan / "projects" / "atlas" / "knowledge" / "lesson.extend-me.md"
+    assert dest.is_file()
+    extended = body + " We also decided the weekend window is twelve hours."
+    _approved(jordan, ident="lesson.extend-me", title="Freshness", body=extended)
+    result = run_sync(jordan, commit=False)
+    assert result.skipped_dupes == []
+    assert result.applied
+    assert extended in dest.read_text(encoding="utf-8")
+
+
+def test_sync_does_not_skip_containment_as_duplicate(jordan: Path) -> None:
+    short = "We decided the atlas funnel stays YAML for the rest of the quarter."
+    first = _approved(jordan, ident="lesson.contain-a", title="Funnel", body=short)
+    apply_proposal(jordan, first)
+    longer = short + " We also decided onboarding copies that YAML into CORE."
+    _approved(jordan, ident="lesson.contain-b", title="Funnel", body=longer)
+    result = run_sync(jordan, commit=False)
+    assert result.skipped_dupes == []
+    written = jordan / "projects" / "atlas" / "knowledge" / "lesson.contain-b.md"
+    assert written.is_file()
+    assert longer in written.read_text(encoding="utf-8")
+
+
 def test_sync_does_not_stage_unrelated_files(jordan: Path) -> None:
     _git_init(jordan)
     junk = jordan / "unrelated-local.txt"
@@ -372,6 +399,92 @@ def test_inbox_review_approve_reject(jordan: Path) -> None:
     assert result.exit_code == 0, result.output
     meta, _ = split_frontmatter(dest.read_text(encoding="utf-8"))
     assert meta.get("review") == "rejected"
+
+
+def _two_pending_same_id(jordan: Path) -> tuple[Path, Path]:
+    shared = {
+        "type": "lesson",
+        "id": "lesson.shared-review",
+        "title": "Shared review",
+        "project": "atlas",
+        "review": "pending",
+    }
+    first = propose(
+        jordan,
+        meta=dict(shared),
+        body="We decided the first shared proposal is skippable.",
+        harness="one",
+    )
+    second = propose(
+        jordan,
+        meta=dict(shared),
+        body="We decided the second shared proposal can be approved.",
+        harness="two",
+    )
+    return first, second
+
+
+def test_inbox_review_refuses_ambiguous_id(jordan: Path) -> None:
+    first, second = _two_pending_same_id(jordan)
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        ["inbox", "review", "--path", str(jordan), "--approve", "lesson.shared-review"],
+    )
+    assert result.exit_code != 0
+    assert "matches more than one" in result.output
+    assert first.name in result.output
+    assert second.name in result.output
+    assert "Traceback" not in result.output
+    meta1, _ = split_frontmatter(first.read_text(encoding="utf-8"))
+    meta2, _ = split_frontmatter(second.read_text(encoding="utf-8"))
+    assert meta1.get("review") == "pending"
+    assert meta2.get("review") == "pending"
+
+
+def test_inbox_review_filename_and_path_target_one(jordan: Path) -> None:
+    first, second = _two_pending_same_id(jordan)
+    runner = CliRunner()
+    by_name = runner.invoke(
+        main, ["inbox", "review", "--path", str(jordan), "--approve", first.name]
+    )
+    assert by_name.exit_code == 0, by_name.output
+    meta1, _ = split_frontmatter(first.read_text(encoding="utf-8"))
+    meta2, _ = split_frontmatter(second.read_text(encoding="utf-8"))
+    assert meta1.get("review") == "approved"
+    assert meta2.get("review") == "pending"
+    by_path = runner.invoke(
+        main, ["inbox", "review", "--path", str(jordan), "--reject", str(second)]
+    )
+    assert by_path.exit_code == 0, by_path.output
+    meta2, _ = split_frontmatter(second.read_text(encoding="utf-8"))
+    assert meta2.get("review") == "rejected"
+
+
+def test_interactive_review_skip_leaves_sibling_pending(
+    jordan: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = _two_pending_same_id(jordan)
+    answers = iter(["skip", "approve"])
+    monkeypatch.setattr("click.prompt", lambda *args, **kwargs: next(answers))
+
+    class FakeStdin:
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr("portable_context.cli.sys.stdin", FakeStdin())
+    from portable_context.cli import inbox_review
+
+    inbox_review.callback(
+        instance_path=str(jordan),
+        approve_ids=(),
+        reject_ids=(),
+        project="atlas",
+    )
+    meta1, _ = split_frontmatter(first.read_text(encoding="utf-8"))
+    meta2, _ = split_frontmatter(second.read_text(encoding="utf-8"))
+    assert meta1.get("review") == "pending"
+    assert meta2.get("review") == "approved"
 
 
 def test_mcp_instructions_field(jordan: Path) -> None:

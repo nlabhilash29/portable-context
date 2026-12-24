@@ -562,8 +562,18 @@ def inbox_list(instance_path: str | None, project: str | None, review: str | Non
 
 @inbox.command("review")
 @click.option("--path", "instance_path", type=click.Path(), default=None)
-@click.option("--approve", "approve_ids", multiple=True, help="Proposal id (or filename) to approve.")
-@click.option("--reject", "reject_ids", multiple=True, help="Proposal id (or filename) to reject.")
+@click.option(
+    "--approve",
+    "approve_ids",
+    multiple=True,
+    help="Proposal id, filename, or path to approve. Refuses if more than one file matches.",
+)
+@click.option(
+    "--reject",
+    "reject_ids",
+    multiple=True,
+    help="Proposal id, filename, or path to reject. Refuses if more than one file matches.",
+)
 @click.option("--project", "project", default=None)
 def inbox_review(
     instance_path: str | None,
@@ -571,7 +581,7 @@ def inbox_review(
     reject_ids: tuple[str, ...],
     project: str | None,
 ) -> None:
-    """List pending suggestions; approve or reject by id. Interactive if no flags."""
+    """List pending suggestions; approve or reject one file at a time. Interactive if no flags."""
     from portable_context.concept import split_frontmatter
 
     root = _instance_path(Path(instance_path) if instance_path else None)
@@ -611,11 +621,11 @@ def inbox_review(
                 show_default=True,
             ).strip().lower()
             if choice in {"a", "approve", "y", "yes"}:
-                set_review(root, ident, "approved")
-                click.echo(f"approved {ident}")
+                set_review(root, path.name, "approved")
+                click.echo(f"approved {path.name}")
             elif choice in {"r", "reject", "n", "no"}:
-                set_review(root, ident, "rejected")
-                click.echo(f"rejected {ident}")
+                set_review(root, path.name, "rejected")
+                click.echo(f"rejected {path.name}")
     except (ValueError, BundleError) as exc:
         raise click.ClickException(str(exc)) from exc
 

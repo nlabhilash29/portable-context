@@ -1091,7 +1091,10 @@ def apply_schedule_updates(
     if not path.is_file():
         raise ConfigError("not a portable-context instance (no context.yaml)")
     original = path.read_text(encoding="utf-8")
-    data = yaml.safe_load(original) or {}
+    try:
+        data = yaml.safe_load(original) or {}
+    except yaml.YAMLError as exc:
+        raise ConfigError("cannot parse context.yaml") from exc
     if not isinstance(data, dict):
         raise ConfigError(f"{path} must be a YAML mapping")
     validate_raw_config(data, origin=str(path))
@@ -1166,7 +1169,10 @@ def apply_sources_schedule_updates(
     if not path.is_file():
         raise ConfigError("not a portable-context instance (no context.yaml)")
     original = path.read_text(encoding="utf-8")
-    data = yaml.safe_load(original) or {}
+    try:
+        data = yaml.safe_load(original) or {}
+    except yaml.YAMLError as exc:
+        raise ConfigError("cannot parse context.yaml") from exc
     if not isinstance(data, dict):
         raise ConfigError(f"{path} must be a YAML mapping")
     validate_raw_config(data, origin=str(path))

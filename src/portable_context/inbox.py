@@ -508,24 +508,40 @@ def list_inbox(
 
 def _proposal_matches(path: Path, ident: str) -> bool:
     ident = ident.strip()
+    if not ident:
+        return False
     if path.name == ident or path.stem == ident:
         return True
+    ident_norm = ident.replace("\\", "/")
+    path_norm = str(path).replace("\\", "/")
+    if ident_norm == path_norm or ident_norm.endswith("/" + path.name):
+        return True
+    candidate = Path(ident).expanduser()
+    try:
+        if candidate.is_file() and candidate.resolve() == path.resolve():
+            return True
+    except OSError:
+        pass
     meta, _body = split_frontmatter(path.read_text(encoding="utf-8"))
     return str(meta.get("id") or "") == ident
 
 
 def set_review(instance_root: Path, ident: str, review: str) -> list[Path]:
-    """Mark inbox proposal(s) approved / rejected / pending. Does not apply."""
+    """Mark one inbox proposal approved / rejected / pending. Does not apply.
+
+    ``ident`` may be a concept id, proposal filename, or path. Matching more
+    than one file is an error.
+    """
     if review not in {"pending", "approved", "rejected"}:
         raise ValueError("review must be pending, approved, or rejected")
-    changed: list[Path] = []
-    for path in list_inbox(instance_root):
-        if not _proposal_matches(path, ident):
-            continue
-        meta, body = split_frontmatter(path.read_text(encoding="utf-8"))
-        meta["review"] = review
-        path.write_text(dump_frontmatter(meta, body), encoding="utf-8")
-        changed.append(path)
-    if not changed:
+    matches = [path for path in list_inbox(instance_root) if _proposal_matches(path, ident)]
+    if not matches:
         raise ValueError(f"no inbox proposal matching {ident!r}")
-    return changed
+    if len(matches) > 1:
+        listing = ", ".join(p.name for p in matches)
+        raise ValueError(f"{ident!r} matches more than one inbox proposal: {listing}")
+    path = matches[0]
+    meta, body = split_frontmatter(path.read_text(encoding="utf-8"))
+    meta["review"] = review
+    path.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    return [path]

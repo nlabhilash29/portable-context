@@ -249,6 +249,25 @@ def test_sources_run_pending_not_auto_approved(jordan: Path, tmp_path: Path) -> 
     assert meta.get("status") == "pending"
 
 
+def test_sources_yaml_auto_approve_is_ignored(jordan: Path, tmp_path: Path) -> None:
+    path = jordan / "sources.yaml"
+    path.write_text("auto_approve: true\nentries: []\n", encoding="utf-8")
+    assert auto_approve_enabled(jordan) is False
+    root = tmp_path / "aa"
+    root.mkdir()
+    (root / "s.jsonl").write_text(
+        _session_jsonl("We decided sources.yaml auto_approve is not a switch."),
+        encoding="utf-8",
+    )
+    add_source(jordan, tool="claude-code", root=root, project="atlas")
+    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    assert "auto_approve" not in doc
+    written = run_sources(jordan).written
+    assert written
+    meta, _ = split_frontmatter(written[0].read_text(encoding="utf-8"))
+    assert meta.get("review") == "pending"
+
+
 def test_auto_approve_never_on_scan_findings(jordan: Path, tmp_path: Path) -> None:
     cfg_path = jordan / "context.yaml"
     cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
