@@ -1882,10 +1882,37 @@ def _json_ws_view(text: str) -> tuple[str, list[int]] | None:
 
 def _only_redaction_markers(text: str) -> bool:
     """True when every non-whitespace character sits inside a ``[REDACTED:…]``."""
-    if "[REDACTED:" not in text:
-        return False
-    leftover = _REDACTED_ANYWHERE_RE.sub("", text)
-    return not leftover or leftover.isspace()
+    i = 0
+    n = len(text)
+    saw = False
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if not text.startswith("[REDACTED:", i):
+            return False
+        close = text.find("]", i + 10)
+        if close == -1:
+            return False
+        saw = True
+        i = close + 1
+    return saw
+
+
+def _peeled_has_no_span_shape(peeled: str) -> bool:
+    """True when leftover cannot match a secret (no letters, no 6+ digit run)."""
+    consecutive = 0
+    for ch in peeled:
+        if ("A" <= ch <= "Z") or ("a" <= ch <= "z"):
+            return False
+        if ch.isdigit():
+            consecutive += 1
+            if consecutive >= 6:
+                return False
+        else:
+            consecutive = 0
+    return True
 
 
 def _peel_redaction_markers(text: str) -> tuple[str, list[int]]:
@@ -1989,8 +2016,10 @@ def sensitive_spans(
 ) -> list[tuple[int, int, str]]:
     """One rule set for tree scan, redact(), and scan_proposal_text()."""
     extra = extra or []
-    if not extra and _only_redaction_markers(text):
-        return []
+    if not extra and "[REDACTED:" in text:
+        peeled = _REDACTED_ANYWHERE_RE.sub("", text)
+        if not peeled.strip() or _peeled_has_no_span_shape(peeled):
+            return []
     spans = _sensitive_one(text, extra)
     view = _json_ws_view(text)
     if view is not None:
