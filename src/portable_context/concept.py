@@ -225,6 +225,32 @@ def load_concepts(root: Path) -> list[Concept]:
     return concepts
 
 
+def iter_on_disk_concepts(root: Path) -> list[Concept]:
+    """Every parseable concept file, including ignored, denied, and invalid-slug bundles.
+
+    Used for inbox id collisions and supersede targets. Does not serve or export.
+    """
+    root = Path(root).expanduser().resolve()
+    from portable_context.bundle import has_symlink_ancestor
+
+    found: list[Concept] = []
+    for path in iter_markdown_files(root):
+        rel = path.relative_to(root)
+        if rel.name in SKIP_NAMES:
+            continue
+        if rel.parts and rel.parts[0] in GENERATED_DIR_NAMES:
+            continue
+        if path.is_symlink() or has_symlink_ancestor(root, path):
+            continue
+        resolved = path.resolve()
+        if not is_inside(resolved, root):
+            continue
+        concept = parse_concept(path, strict=False)
+        if concept:
+            found.append(concept)
+    return found
+
+
 def load_instance(root: Path) -> Instance:
     root = Path(root).expanduser().resolve()
     if not root.is_dir():
@@ -264,6 +290,19 @@ def _safe_id_segment(ident: str) -> str:
     return slug or "untitled"
 
 
+def _require_existing_bundle(instance_root: Path, slug: str) -> str:
+    from portable_context.bundle import _require_folder_slug
+
+    bundle = _require_folder_slug(slug)
+    bdir = Path(instance_root) / "projects" / bundle
+    if bdir.is_symlink() or not bdir.is_dir():
+        raise ValueError(
+            f"bundle projects/{bundle}/ doesn't exist; create it first "
+            "(e.g. with `pctx import`)"
+        )
+    return bundle
+
+
 def destination_for(meta: dict[str, Any], instance_root: Path) -> Path:
     type_name = str(meta.get("type") or "fact")
     folder = TYPE_DIR.get(type_name, "profile")
@@ -271,12 +310,17 @@ def destination_for(meta: dict[str, Any], instance_root: Path) -> Path:
     slug = _safe_id_segment(ident)
     raw_project = str(meta.get("project") or "").strip()
     if type_name == "project":
-        folder_slug = _safe_id_segment(raw_project) if raw_project else slug
-        return instance_root / folder / folder_slug / "context.md"
-    if raw_project:
-        from portable_context.bundle import _require_folder_slug
+        from portable_context.bundle import SLUG_PATTERN
 
-        bundle = _require_folder_slug(raw_project)
+        if not raw_project:
+            raise ValueError(
+                "type: project requires a valid project: slug "
+                f"matching {SLUG_PATTERN}; never derived from id"
+            )
+        bundle = _require_existing_bundle(instance_root, raw_project)
+        return instance_root / "projects" / bundle / "context.md"
+    if raw_project:
+        bundle = _require_existing_bundle(instance_root, raw_project)
         if type_name == "decision":
             return instance_root / "projects" / bundle / "decisions" / f"{slug}.md"
         return instance_root / "projects" / bundle / "knowledge" / f"{slug}.md"

@@ -1587,7 +1587,43 @@ def plan_imports(
     return plans
 
 
-def format_import_plans(plans: list[ImportPlan]) -> str:
+def uncovered_import_files(source: Path, plans: list[ImportPlan]) -> list[Path]:
+    """Files under ``--from`` that no planned bundle source covers."""
+    source = Path(source).expanduser().resolve()
+    roots = [plan.source.expanduser().resolve() for plan in plans]
+    missed: list[Path] = []
+    for path in _iter_import_files(source):
+        resolved = path.resolve()
+        if any(_path_is_under(resolved, root) for root in roots):
+            continue
+        missed.append(path)
+    return missed
+
+
+def _path_is_under(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def format_uncovered_import_files(source: Path, files: list[Path]) -> str:
+    if not files:
+        return ""
+    source = Path(source).expanduser().resolve()
+    lines = ["not imported:"]
+    for path in files:
+        try:
+            rel = path.resolve().relative_to(source).as_posix()
+        except ValueError:
+            rel = str(path)
+        lines.append(f"  {rel}")
+    lines.append("hint: use --map to include them")
+    return "\n".join(lines) + "\n"
+
+
+def format_import_plans(plans: list[ImportPlan], *, source: Path | None = None) -> str:
     lines: list[str] = []
     for plan in plans:
         lines.append(f"{plan.slug}  <- {plan.source}")
@@ -1601,7 +1637,10 @@ def format_import_plans(plans: list[ImportPlan]) -> str:
                 lines.append(f"    {finding.format()}")
         else:
             lines.append("  scan: clean")
-    return "\n".join(lines) + "\n"
+    text = "\n".join(lines) + "\n"
+    if source is not None:
+        text += format_uncovered_import_files(source, uncovered_import_files(source, plans))
+    return text
 
 
 def _safe_copy_into(container: Path, rel: Path, src: Path) -> Path:

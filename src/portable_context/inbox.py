@@ -11,7 +11,7 @@ from typing import Any
 from portable_context.concept import (
     _safe_id_segment,
     dump_frontmatter,
-    load_concepts,
+    iter_on_disk_concepts,
     parse_concept,
     split_frontmatter,
     destination_for,
@@ -161,7 +161,12 @@ def propose(
 
 
 def _find_by_id(instance_root: Path, ident: str) -> Path | None:
-    for concept in load_concepts(instance_root):
+    """Locate id on disk, including ignored, denied, and invalid-slug bundles.
+
+    Does not serve those files; inbox apply uses this for collisions and
+    supersede targets.
+    """
+    for concept in iter_on_disk_concepts(instance_root):
         if concept.id == ident:
             return concept.path
     return None
@@ -205,6 +210,16 @@ def apply_proposal(
             )
         if not tagged:
             meta["project"] = project
+            tagged = project
+    if str(meta.get("type") or "") == "project":
+        from portable_context.bundle import SLUG_PATTERN, _require_folder_slug
+
+        if not tagged:
+            raise ValueError(
+                "type: project requires a valid project: slug "
+                f"matching {SLUG_PATTERN}; never derived from id"
+            )
+        _require_folder_slug(tagged)
 
     findings = scan_proposal_text(
         raw, origin=proposal_path, extra=load_extra_patterns(instance_root)

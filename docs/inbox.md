@@ -13,8 +13,12 @@ Required: `type`, `action` (`add` \| `update` \| `supersede`).
 
 Also set: `harness`, `session_id`, concept fields (`id`, `title`, …), `generated`,
 `verified`. Optional `project:` tags the proposal to a bundle; apply writes
-decisions into `projects/<slug>/decisions/` and project concepts into that
-bundle's `context.md`.
+decisions into `projects/<slug>/decisions/` and every other tagged type into
+`projects/<slug>/knowledge/`. `type: project` **requires** a valid `project:`
+slug matching `^[a-z0-9][a-z0-9_-]{0,63}$`; the folder is that slug, never
+derived from the concept id. Apply refuses if `projects/<slug>/` does not
+already exist — create the bundle first with `pctx import`. Never writes a
+partial bundle.
 
 Body: the concept body that will be stored.
 

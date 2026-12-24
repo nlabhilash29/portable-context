@@ -262,7 +262,7 @@ def import_cmd(
         )
         if not plans:
             raise BundleError(f"no project bundles detected in {src}; pass --slug or --map")
-        click.echo(format_import_plans(plans), nl=False)
+        click.echo(format_import_plans(plans, source=src), nl=False)
         if any(p.findings for p in plans):
             raise BundleError(
                 "privacy scan failed; refuse to import (dry-run still reports findings)"
