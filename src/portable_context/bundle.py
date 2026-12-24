@@ -319,25 +319,142 @@ def _resolve_nonstrict(path: Path) -> Path:
         return raw
 
 
+_DEST_GIT_WALK_MAX_DEPTH = 64
+
+
+def looks_like_bare_repo(path: Path) -> bool:
+    """True when ``path`` holds HEAD, objects/, and refs/ (bare git repo)."""
+    path = Path(path)
+    try:
+        if path.is_symlink() or not path.is_dir():
+            return False
+        head = path / "HEAD"
+        objects = path / "objects"
+        refs = path / "refs"
+        head_ok = head.is_symlink() or head.is_file()
+        objects_ok = objects.is_symlink() or objects.is_dir()
+        refs_ok = refs.is_symlink() or refs.is_dir()
+        return bool(head_ok and objects_ok and refs_ok)
+    except OSError:
+        return False
+
+
+def has_git_marker(path: Path) -> bool:
+    """True when ``path`` has a ``.git`` entry or looks like a bare repo."""
+    path = Path(path)
+    marker = path / ".git"
+    try:
+        if marker.exists() or marker.is_symlink():
+            return True
+    except OSError:
+        return True
+    return looks_like_bare_repo(path)
+
+
 def dest_git_worktree(dest: Path) -> Path | None:
     """Git toplevel if ``dest`` sits in a working tree, else None.
 
     Resolves ``dest`` non-strictly first so a missing segment plus ``..``
     cannot skip a later git repo. Then walks the existing ancestor looking
-    for a ``.git`` file or directory. ``dest`` need not exist yet.
+    for a ``.git`` file, directory, or symlink, or a bare repo layout.
+    ``dest`` need not exist yet.
     """
     resolved = _resolve_nonstrict(dest)
     probe = resolved
     while not probe.exists() and probe.parent != probe:
         probe = probe.parent
     for candidate in (probe, *probe.parents):
-        marker = candidate / ".git"
-        try:
-            if marker.exists() or marker.is_symlink():
-                return candidate
-        except OSError:
-            continue
+        if has_git_marker(candidate):
+            return candidate
     return None
+
+
+def find_git_under_dest(dest: Path) -> Path | None:
+    """First git repo at or under existing ``dest``. Does not follow symlinks."""
+    root = _resolve_nonstrict(dest)
+    try:
+        if not root.exists() or root.is_symlink() or not root.is_dir():
+            return root if root.exists() and has_git_marker(root) else None
+    except OSError:
+        return root
+    if has_git_marker(root):
+        return root
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        base = Path(dirpath)
+        try:
+            depth = len(base.relative_to(root).parts)
+        except ValueError:
+            return base
+        if depth >= _DEST_GIT_WALK_MAX_DEPTH:
+            if dirnames or filenames:
+                return base
+            dirnames[:] = []
+            continue
+        if ".git" in dirnames or ".git" in filenames:
+            return base
+        marker = base / ".git"
+        try:
+            if marker.is_symlink():
+                return base
+        except OSError:
+            return base
+        if base != root and looks_like_bare_repo(base):
+            return base
+        kept: list[str] = []
+        for name in dirnames:
+            child = base / name
+            try:
+                if child.is_symlink():
+                    continue
+            except OSError:
+                return child
+            kept.append(name)
+        dirnames[:] = kept
+    return None
+
+
+def refuse_unusable_dest(dest: Path) -> None:
+    """Refuse a dest that is a file, or whose existing parent is a file."""
+    resolved = _resolve_nonstrict(dest)
+    try:
+        if resolved.is_symlink():
+            raise BundleError(
+                f"--allow-private dest must be a directory; refusing symlink {resolved}"
+            )
+        if resolved.exists() and not resolved.is_dir():
+            raise BundleError(
+                f"--allow-private dest must be a directory; refusing file {resolved}"
+            )
+    except OSError as exc:
+        raise BundleError(
+            f"--allow-private dest is not usable: {resolved}"
+        ) from exc
+    current = resolved.parent
+    while True:
+        try:
+            if current.exists() and (current.is_symlink() or not current.is_dir()):
+                raise BundleError(
+                    "--allow-private dest parent is not a directory: "
+                    f"{current}"
+                )
+        except BundleError:
+            raise
+        except OSError as exc:
+            raise BundleError(
+                f"--allow-private dest parent is not usable: {current}"
+            ) from exc
+        if current.parent == current:
+            break
+        current = current.parent
+
+
+def refuse_git_under_dest(dest: Path) -> None:
+    nested = find_git_under_dest(dest)
+    if nested is not None:
+        raise BundleError(
+            "--allow-private refuses dest that contains a git repo "
+            f"({nested}); choose a local directory outside git"
+        )
 
 
 def _fs_case_insensitive(anchor: Path) -> bool:
@@ -420,12 +537,14 @@ def refuse_private_dest(root: Path, dest: Path, *, dest_text: str | None = None)
         refuse_nonlocal_dest_string(dest_text)
     dest_raw = Path(dest).expanduser()
     _require_local_dest(dest_raw)
+    refuse_unusable_dest(dest_raw)
     git_root = dest_git_worktree(dest_raw)
     if git_root is not None:
         raise BundleError(
             "--allow-private refuses dest inside a git working tree "
             f"({git_root}); choose a local directory outside git"
         )
+    refuse_git_under_dest(dest_raw)
     if dest_inside_instance(root, dest_raw):
         raise BundleError(
             "--allow-private refuses dest inside the instance repo "
@@ -1793,9 +1912,30 @@ def write_dest_render(
             _warn_private_export(list(slugs), dest)
         return _planned_dest_paths(slugs, dest, names)
     planned = _plan_dest_outputs(root, slugs, names, mark_private=allow_private)
-    dest.mkdir(parents=True, exist_ok=True)
+    if allow_private:
+        refuse_unusable_dest(dest)
+        refuse_git_under_dest(dest)
+        for rel, _text in planned:
+            parent = dest.joinpath(*Path(rel).parts).parent
+            probe = parent
+            while True:
+                if probe.exists() and has_git_marker(probe):
+                    raise BundleError(
+                        "--allow-private refuses dest that contains a git repo "
+                        f"({probe}); choose a local directory outside git"
+                    )
+                if probe == dest or probe.parent == probe:
+                    break
+                probe = probe.parent
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise BundleError(
+            f"--allow-private dest must be a directory; cannot create {dest}: {exc}"
+        ) from exc
     if allow_private:
         refuse_private_gitignore(dest)
+        refuse_git_under_dest(dest)
     _remove_generated_dest_outputs(dest, slugs, names)
     written = _commit_dest_outputs(dest, planned)
     if allow_private:

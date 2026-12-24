@@ -539,3 +539,141 @@ def test_allow_private_refuses_linked_worktree_and_gitfile(
     with pytest.raises(BundleError, match="git working tree"):
         pull_projects(jordan, ["private-lab"], dest2, allow_private=True)
     assert not dest2.exists()
+
+
+def test_allow_private_refuses_nested_git_under_dest(
+    jordan: Path, tmp_path: Path
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+
+    dest = tmp_path / "n3"
+    nested = dest / "claude-project"
+    nested.mkdir(parents=True)
+    subprocess.run(["git", "init"], cwd=nested, check=True, capture_output=True)
+    with pytest.raises(BundleError, match="git repo"):
+        pull_projects(
+            jordan,
+            ["private-lab"],
+            dest,
+            allow_private=True,
+            harnesses=["claude-project"],
+        )
+    assert not (nested / "private-lab" / "instructions.md").exists()
+    cli = CliRunner().invoke(
+        main,
+        [
+            "pull",
+            "private-lab",
+            "--path",
+            str(jordan),
+            "--allow-private",
+            "--harness",
+            "claude-project",
+            "--dest",
+            str(dest),
+        ],
+    )
+    assert cli.exit_code != 0
+    assert "git" in _cli_blob(cli).lower()
+    assert not (nested / "private-lab" / "instructions.md").exists()
+
+    dest_b = tmp_path / "n3b"
+    nested_b = dest_b / "claude-project" / "private-lab"
+    nested_b.mkdir(parents=True)
+    subprocess.run(["git", "init"], cwd=nested_b, check=True, capture_output=True)
+    with pytest.raises(BundleError, match="git repo"):
+        pull_projects(
+            jordan,
+            ["private-lab"],
+            dest_b,
+            allow_private=True,
+            harnesses=["claude-project"],
+        )
+    assert not (nested_b / "instructions.md").exists()
+
+
+def _make_bare_repo(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (path / "objects").mkdir()
+    (path / "refs").mkdir()
+
+
+def test_allow_private_refuses_bare_repo_dest_ancestor_and_nested(
+    jordan: Path, tmp_path: Path
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+
+    bare_dest = tmp_path / "bare-dest"
+    _make_bare_repo(bare_dest)
+    with pytest.raises(BundleError, match="git"):
+        pull_projects(jordan, ["private-lab"], bare_dest, allow_private=True)
+    assert not (bare_dest / "AGENTS.md").exists()
+
+    bare_parent = tmp_path / "bare-parent"
+    _make_bare_repo(bare_parent)
+    dest = bare_parent / "out"
+    with pytest.raises(BundleError, match="git"):
+        pull_projects(jordan, ["private-lab"], dest, allow_private=True)
+    assert not dest.exists()
+
+    dest_nested = tmp_path / "bare-under"
+    dest_nested.mkdir()
+    _make_bare_repo(dest_nested / "hidden-bare")
+    with pytest.raises(BundleError, match="git"):
+        pull_projects(jordan, ["private-lab"], dest_nested, allow_private=True)
+    assert not (dest_nested / "AGENTS.md").exists()
+
+
+def test_allow_private_refuses_file_dest_and_file_parent(
+    jordan: Path, tmp_path: Path
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+
+    file_dest = tmp_path / "not-a-dir"
+    file_dest.write_text("keep\n", encoding="utf-8")
+    with pytest.raises(BundleError, match="must be a directory"):
+        pull_projects(jordan, ["private-lab"], file_dest, allow_private=True)
+    assert file_dest.read_text(encoding="utf-8") == "keep\n"
+    cli_file = CliRunner().invoke(
+        main,
+        [
+            "pull",
+            "private-lab",
+            "--path",
+            str(jordan),
+            "--allow-private",
+            "--dest",
+            str(file_dest),
+        ],
+    )
+    assert cli_file.exit_code != 0
+    blob = _cli_blob(cli_file)
+    assert "directory" in blob.lower()
+    assert "Traceback" not in blob
+    assert "FileExistsError" not in blob
+    assert "NotADirectoryError" not in blob
+
+    parent_file = tmp_path / "parent-file"
+    parent_file.write_text("keep-parent\n", encoding="utf-8")
+    nested = parent_file / "out"
+    with pytest.raises(BundleError, match="not a directory"):
+        pull_projects(jordan, ["private-lab"], nested, allow_private=True)
+    assert parent_file.read_text(encoding="utf-8") == "keep-parent\n"
+    cli_parent = CliRunner().invoke(
+        main,
+        [
+            "pull",
+            "private-lab",
+            "--path",
+            str(jordan),
+            "--allow-private",
+            "--dest",
+            str(nested),
+        ],
+    )
+    assert cli_parent.exit_code != 0
+    parent_blob = _cli_blob(cli_parent)
+    assert "directory" in parent_blob.lower()
+    assert "Traceback" not in parent_blob
+    assert "NotADirectoryError" not in parent_blob

@@ -146,9 +146,10 @@ pctx pull atlas --path examples/jordan-vale --harness grok-bot --dest ./out
 Imported bundles stay `privacy: instance_only`. To load **your** private
 bundles into **your** harness uploads, opt in for that invocation only.
 `--dest` is required and must be a local directory **outside any git working
-tree** and outside the instance repo. Unset `GIT_DIR`, `GIT_WORK_TREE`, and
-`GIT_COMMON_DIR` first. The scanner still fail-closes. Do not commit or share
-the dest. HTTP MCP is unchanged.
+tree** (including nested or bare repos under dest) and outside the instance
+repo. Unset `GIT_DIR`, `GIT_WORK_TREE`, and `GIT_COMMON_DIR` first. The
+scanner still fail-closes. Do not commit or share the dest. HTTP MCP is
+unchanged.
 
 ```bash
 pctx pull learning --allow-private --harness claude-project --dest ~/pctx-out/claude

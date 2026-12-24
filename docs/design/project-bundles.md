@@ -234,6 +234,8 @@ redacts-then-writes.
    working tree and outside the instance repo; dest must not be a symlink
    or traverse one (`refuse_symlinks`). Dest is resolved non-strictly
    before the git walk so a missing segment plus `..` cannot skip a repo.
+   Nested `.git` entries and bare repos (`HEAD` + `objects/` + `refs/`)
+   under dest are refused, as is a dest that is a file or has a file parent.
    `--allow-private` refuses when `GIT_DIR`, `GIT_WORK_TREE`, or
    `GIT_COMMON_DIR` is set. URL dests are refused from the raw `--dest`
    string. A dest `.gitignore` that is not a regular file is refused
