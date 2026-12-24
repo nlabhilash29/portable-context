@@ -531,6 +531,11 @@ def _positive() -> list[str]:
         "pass" + "word: !!str\n  swordfish",
         "pass" + "word: *a\n  swordfish",
         "- pass" + "word: &a\n    swordfish",
+        # review 33
+        "pass" + 'word: ""\\n  TBD\\n  user: alice',
+        "pass" + 'word: ""\\n  - n/a\\r\\n  \\tswordfish',
+        "pass" + "word: !<tag:x>\n  swordfish",
+        "client_sec" + "ret:\n  inner:\n    swordfish",
     ]
 
 

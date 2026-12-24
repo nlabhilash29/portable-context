@@ -94,7 +94,9 @@ _AUTH_KEY = r"authorization"
 _REDACTED_PLACEHOLDER_RE = re.compile(
     r"^\[REDACTED:[a-z0-9_]+(?::[a-z0-9_]+)*\]$"
 )
-_YAML_NODE_PROP_RE = re.compile(r"[&*][A-Za-z0-9_-]+|!!?[A-Za-z0-9_-]+")
+_YAML_NODE_PROP_RE = re.compile(
+    r"[&*][A-Za-z0-9_-]+|!!?[A-Za-z0-9_-]+|!<[^>\s]+>"
+)
 _ENV_LINE_LEAD = re.compile(r"^[ \t]*(?:export[ \t]+)?$")
 # Stop header tokens at JSON \" \n \r \t; consume \/ and \uXXXX.
 _AUTH_TOK = r"(?:\\/|\\u[0-9A-Fa-f]{4}|[^\"'\s\\]){8,}"
@@ -304,7 +306,7 @@ PASSWORD_KEY_LINE_RE = re.compile(
             r")?",
             r"(?:",
             r"[ \t]{0,10}(?::=|:)[ \t]{0,10}"
-            r"(?:(?:[&*][A-Za-z0-9_-]+|!!?[A-Za-z0-9_-]+)[ \t]+)*"
+            r"(?:(?:[&*][A-Za-z0-9_-]+|!!?[A-Za-z0-9_-]+|!<[^>\s]+>)[ \t]+)*"
             r"(?P<block>[|>](?:[1-9][0-9]?[-+]?|[-+][1-9]?[0-9]?|[-+])?)?",
             r"|[ \t]{0,10}(?P<eq>==|=)[ \t]{0,10}",
             r")",
@@ -1117,8 +1119,14 @@ def _line_cred_starts(text: str, line_start: int, line_end: int) -> list[int]:
         if ch in _BETWEEN_TOKENS:
             pos += 1
             continue
+        # JSON ``\\n`` / ``\\r`` / ``\\t`` is a line break, not token glue.
+        if pos + 1 < line_end and ch == "\\" and text[pos + 1] in "nrt":
+            pos += 2
+            continue
         j = pos
         while j < line_end and not _is_token_stop(text[j]):
+            if text[j] == "\\" and j + 1 < line_end and text[j + 1] in "nrt":
+                break
             j += 1
         if j == pos:
             pos += 1
@@ -1876,7 +1884,19 @@ def sensitive_spans(
                 and text[ostart + 1] in "nrt"
             ):
                 ostart += 2
-            spans.append((ostart, oend, rule))
+            # Mirror at the exclusive end: a trailing decoded escape is the
+            # next original line's ``\\n`` / ``\\r`` / ``\\t``, outside the body.
+            while (
+                end > start
+                and unesc[end - 1] in "\n\r\t"
+                and oend >= 2
+                and text[oend - 2] == "\\"
+                and text[oend - 1] in "nrt"
+            ):
+                end -= 1
+                oend = orig_map[end]
+            if ostart < oend:
+                spans.append((ostart, oend, rule))
     return _collapse_spans(spans)
 
 
