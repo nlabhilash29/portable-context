@@ -1793,7 +1793,9 @@ def validate_pull(
     else:
         from portable_context.config import load_instance_config
 
-        names = list(load_instance_config(root).harnesses)
+        names = [h for h in load_instance_config(root).harnesses if h in PULL_HARNESSES]
+        if not names:
+            names = ["cursor", "claude-code"]
     _validate_pull_harnesses(names)
     known = set(list_project_slugs(root, include_denied=True))
     for slug in slugs:

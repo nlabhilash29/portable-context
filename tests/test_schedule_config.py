@@ -17,8 +17,6 @@ from portable_context.config import (
     apply_schedule_updates,
     check_workflow_matches_config,
     convert_named_schedule,
-    cron_to_utc,
-    launchd_from_cron_expr,
     load_instance_config,
     named_schedule_utc_variants,
     parse_cadence,
@@ -89,8 +87,9 @@ def test_timezone_converts_to_utc_at_generation_time() -> None:
     winter = datetime(2026, 1, 15, 12, 0, tzinfo=ZoneInfo("UTC"))
     summer = datetime(2026, 7, 15, 12, 0, tzinfo=ZoneInfo("UTC"))
     # 07:17 America/New_York → 12:17 UTC in January (EST), 11:17 UTC in July (EDT).
-    assert cron_to_utc("17 7 * * *", "America/New_York", at=winter) == "17 12 * * *"
-    assert cron_to_utc("17 7 * * *", "America/New_York", at=summer) == "17 11 * * *"
+    spec = ScheduleSpec(cadence="daily", hour=7, minute=17, timezone="America/New_York")
+    assert convert_named_schedule(spec, at=winter) == "17 12 * * *"
+    assert convert_named_schedule(spec, at=summer) == "17 11 * * *"
 
 
 def test_refuse_more_frequent_than_hourly() -> None:
@@ -158,9 +157,14 @@ def test_scan_cannot_disable_detectors(jordan: Path, tmp_path: Path) -> None:
 def test_unexpected_workflow_structure_refused(tmp_path: Path) -> None:
     root = _inst(tmp_path)
     wf = root / ".github" / "workflows" / "pctx-sync.yml"
+    cfg_path = root / "context.yaml"
+    before_cfg = cfg_path.read_bytes()
     wf.write_text("name: nope\non:\n  push:\n", encoding="utf-8")
+    before_wf = wf.read_bytes()
     with pytest.raises(ConfigError, match="unexpected workflow"):
         apply_schedule_updates(root, cadence="daily")
+    assert cfg_path.read_bytes() == before_cfg
+    assert wf.read_bytes() == before_wf
     wf.write_text(
         'name: pctx-sync\non:\n  schedule:\n    - cron: "17 7 * * *"\n    - cron: "0 0 * * *"\n'
         "  workflow_dispatch:\npermissions:\n  contents: write\n",
@@ -340,9 +344,8 @@ def test_cron_cadence_written_verbatim_never_converted(tmp_path: Path) -> None:
     assert check.exit_code == 0, check.output
     mappable = runner.invoke(main, ["sync", "schedule", "cron:0 12 * * *", "--path", str(root)])
     assert mappable.exit_code == 0, mappable.output
-    assert "StartCalendarInterval" in mappable.output
-    assert launchd_from_cron_expr("0 12 15 * 1", label="x", args=["pctx"]) is None
-    assert launchd_from_cron_expr("0 12 * * *", label="x", args=["pctx"]) is not None
+    assert "launchd: use the crontab line" in mappable.output
+    assert "launchd snippet (UTC" not in mappable.output
 
 
 def test_check_accepts_dst_offsets_this_and_next_year(tmp_path: Path) -> None:
@@ -459,3 +462,49 @@ def test_default_harnesses_cursor_only(tmp_path: Path) -> None:
     from portable_context.pull import enabled_harnesses
 
     assert enabled_harnesses(root, None) == ["cursor"]
+
+
+def test_schedule_refusal_leaves_files_byte_identical(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    cfg_path = root / "context.yaml"
+    wf_path = root / ".github" / "workflows" / "pctx-sync.yml"
+    before_cfg = cfg_path.read_bytes()
+    before_wf = wf_path.read_bytes()
+    wf_path.unlink()
+    with pytest.raises(ConfigError, match="missing"):
+        apply_schedule_updates(root, cadence="weekly")
+    assert cfg_path.read_bytes() == before_cfg
+    assert not wf_path.exists()
+    wf_path.parent.mkdir(parents=True, exist_ok=True)
+    wf_path.write_bytes(before_wf)
+    wf_path.write_text(
+        wf_path.read_text(encoding="utf-8").replace('- cron: "17 7 * * *"', "- cron: |\n        17 7 * * *"),
+        encoding="utf-8",
+    )
+    refused_wf = wf_path.read_bytes()
+    with pytest.raises(ConfigError):
+        apply_schedule_updates(root, cadence="weekly")
+    assert cfg_path.read_bytes() == before_cfg
+    assert wf_path.read_bytes() == refused_wf
+
+
+def test_context_yaml_write_failure_restores_workflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _inst(tmp_path)
+    cfg_path = root / "context.yaml"
+    wf_path = root / ".github" / "workflows" / "pctx-sync.yml"
+    before_cfg = cfg_path.read_bytes()
+    before_wf = wf_path.read_bytes()
+    orig = Path.write_text
+
+    def boom(self: Path, data: str, *args: object, **kwargs: object) -> int:
+        if self.name == "context.yaml":
+            raise OSError("disk full")
+        return orig(self, data, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "write_text", boom)
+    with pytest.raises(OSError, match="disk full"):
+        apply_schedule_updates(root, cadence="weekly")
+    assert cfg_path.read_bytes() == before_cfg
+    assert wf_path.read_bytes() == before_wf

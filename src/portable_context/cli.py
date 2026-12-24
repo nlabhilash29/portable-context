@@ -48,22 +48,13 @@ def _echo_schedule_examples(
     label: str,
     args: list[str],
 ) -> None:
-    from portable_context.config import (
-        format_crontab,
-        format_launchd_plist,
-        launchd_from_cron_expr,
-    )
+    from portable_context.config import format_crontab, format_launchd_plist
 
     if spec.cadence == "cron":
         expr = spec.cron_expr or spec.local_cron()
         click.echo("crontab (UTC; CRON_TZ=UTC where supported):")
         click.echo(f"  {format_crontab(expr, command, utc=True)}")
-        snippet = launchd_from_cron_expr(expr, label=label, args=args)
-        if snippet:
-            click.echo("launchd snippet (UTC, not written):")
-            click.echo(snippet, nl=False)
-        else:
-            click.echo("launchd: use the crontab line")
+        click.echo("launchd: use the crontab line")
         return
     click.echo("local crontab (clock in the configured timezone):")
     click.echo(f"  {format_crontab(spec.local_cron(), command)}")

@@ -483,31 +483,6 @@ def named_schedule_utc_variants(spec: ScheduleSpec, *, at: datetime | None = Non
     return crons
 
 
-def cron_to_utc(expr: str, tz_name: str, *, at: datetime | None = None) -> str:
-    """Convert a daily-style ``minute hour * * *`` wall-time cron in ``tz_name`` to UTC.
-
-    Named weekly/monthly conversion lives on ``convert_named_schedule``. ``cron:``
-    cadences are UTC and must not go through this helper.
-    """
-    minute_s, hour_s, dom, month, dow = parse_cron_expr(expr)
-    if dom != "*" or month != "*" or dow != "*":
-        raise ConfigError(
-            "cron: expressions are UTC and written verbatim; "
-            "do not convert day/weekday fields from a timezone"
-        )
-    spec = ScheduleSpec(
-        cadence="daily",
-        hour=int(hour_s) if hour_s.isdigit() else DEFAULT_HOUR,
-        minute=int(minute_s),
-        timezone=_timezone(tz_name),
-    )
-    if hour_s == "*":
-        return f"{int(minute_s)} * * * *"
-    if not hour_s.isdigit():
-        raise ConfigError("cron hour must be a single 0-23 or * when converting from a timezone")
-    return convert_named_schedule(spec, at=at)
-
-
 def _parse_schedule(section: dict[str, Any], *, default_minute: int, label: str) -> ScheduleSpec:
     _unknown(label, set(section), KNOWN_SYNC if label == "sync" else KNOWN_SOURCES_CFG)
     cadence_raw = section.get("cadence", DEFAULT_CADENCE)
@@ -770,38 +745,6 @@ def _compile_budget(compile_cfg: dict[str, Any], key: str, default: int, *, lo: 
     return _int(compile_cfg[key], f"compile.{key}", lo=lo)
 
 
-def update_schedule_in_yaml(
-    data: dict[str, Any],
-    section: str,
-    spec: ScheduleSpec,
-    *,
-    extra: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    block = dict(data.get(section) or {})
-    if spec.cadence == "cron" and spec.cron_expr:
-        block["cadence"] = f"cron:{spec.cron_expr}"
-    else:
-        block["cadence"] = spec.cadence
-    block["hour"] = spec.hour
-    block["minute"] = spec.minute
-    block["weekday"] = spec.weekday
-    block["monthday"] = spec.monthday
-    block["timezone"] = spec.timezone
-    if extra:
-        block.update(extra)
-    data[section] = block
-    return data
-
-
-def save_context_yaml(root: Path, data: dict[str, Any]) -> Path:
-    path = Path(root) / "context.yaml"
-    path.write_text(
-        yaml.safe_dump(data, sort_keys=False, allow_unicode=True),
-        encoding="utf-8",
-    )
-    return path
-
-
 def workflow_path(root: Path) -> Path:
     return Path(root) / WORKFLOW_REL
 
@@ -855,30 +798,36 @@ def _workflow_cron_values(data: Any) -> list[str]:
     return crons
 
 
-def rewrite_workflow_cron(path: Path, cron_expr: str) -> str:
-    """Replace the single ``- cron:`` value. Touch no other lines."""
-    text = path.read_text(encoding="utf-8")
-    assert_workflow_structure(text, origin=str(path))
+def planned_workflow_cron(text: str, cron_expr: str, *, origin: str) -> str:
+    """Return rewritten workflow text. Touch no files. Fail closed on structure."""
+    assert_workflow_structure(text, origin=origin)
     match = CRON_LINE_RE.search(text)
     if match is None:
-        raise ConfigError(f"{path}: no cron line to rewrite")
+        raise ConfigError(f"{origin}: no cron line to rewrite")
     quote = match.group(2)
     replacement = f"{match.group(1)}{quote}{cron_expr}{quote}{match.group(4)}"
     new_text = text[: match.start()] + replacement + text[match.end() :]
     old_lines = text.splitlines(keepends=True)
     new_lines = new_text.splitlines(keepends=True)
     if len(old_lines) != len(new_lines):
-        raise ConfigError(f"{path}: refuse to change workflow line count")
+        raise ConfigError(f"{origin}: refuse to change workflow line count")
     if new_text != text:
         changed = [i for i, (a, b) in enumerate(zip(old_lines, new_lines)) if a != b]
         if changed != [text[: match.start()].count("\n")]:
-            raise ConfigError(f"{path}: refuse to rewrite anything but the cron line")
+            raise ConfigError(f"{origin}: refuse to rewrite anything but the cron line")
     loaded = _load_workflow_yaml(new_text)
     parsed = _workflow_cron_values(loaded)
     if parsed != [cron_expr]:
         raise ConfigError(
-            f"{path}: rewritten cron {parsed!r} does not equal {cron_expr!r}; aborting write"
+            f"{origin}: rewritten cron {parsed!r} does not equal {cron_expr!r}; aborting write"
         )
+    return new_text
+
+
+def rewrite_workflow_cron(path: Path, cron_expr: str) -> str:
+    """Replace the single ``- cron:`` value. Touch no other lines."""
+    text = path.read_text(encoding="utf-8")
+    new_text = planned_workflow_cron(text, cron_expr, origin=str(path))
     if new_text != text:
         path.write_text(new_text, encoding="utf-8")
     return cron_expr
@@ -914,50 +863,6 @@ def check_workflow_matches_config(root: Path, cfg: InstanceConfig | None = None)
 def format_crontab(cron_expr: str, command: str, *, utc: bool = False) -> str:
     prefix = "CRON_TZ=UTC " if utc else ""
     return f"{prefix}{cron_expr} /usr/bin/env {command}"
-
-
-def launchd_from_cron_expr(
-    expr: str, *, label: str, args: list[str]
-) -> str | None:
-    """Return a StartCalendarInterval plist when every field is a singleton or ``*``.
-
-    Minute must already be a singleton (enforced by parse_cron_expr). Lists, ranges,
-    and steps are unmappable. DOM and DOW both set is also unmappable.
-    """
-    minute_s, hour_s, dom, month, dow = parse_cron_expr(expr)
-
-    def atom(field: str, lo: int, hi: int) -> int | None | bool:
-        if field == "*":
-            return None
-        if field.isdigit():
-            n = int(field)
-            if lo <= n <= hi:
-                return n
-        return False
-
-    minute_v = atom(minute_s, 0, 59)
-    hour_v = atom(hour_s, 0, 23)
-    dom_v = atom(dom, 1, 31)
-    month_v = atom(month, 1, 12)
-    dow_v = atom(dow, 0, 7)
-    if any(v is False for v in (minute_v, hour_v, dom_v, month_v, dow_v)):
-        return None
-    if minute_v is None:
-        return None
-    if dom_v is not None and dow_v is not None:
-        return None
-    weekday_name = None
-    if dow_v is not None:
-        weekday_name = CRON_TO_WEEKDAY[int(dow_v) % 7]
-    return format_launchd_plist(
-        label=label,
-        args=args,
-        hour=int(hour_v) if hour_v is not None else None,
-        minute=int(minute_v),
-        weekday=weekday_name,
-        monthday=int(dom_v) if dom_v is not None else None,
-        month=int(month_v) if month_v is not None else None,
-    )
 
 
 def format_launchd_plist(
@@ -1187,7 +1092,9 @@ def apply_schedule_updates(
         return replace(cfg, sync_schedule=spec), utc_cron, local_cron
     patched = patch_yaml_section_scalars(original, "sync", schedule_yaml_updates(spec))
     validate_raw_config(yaml.safe_load(patched) or {}, origin=str(path))
-    path.write_text(patched, encoding="utf-8")
+    new_wf: str | None = None
+    wf: Path | None = None
+    original_wf: str | None = None
     if write_workflow:
         wf = workflow_path(root)
         if not wf.is_file():
@@ -1195,7 +1102,18 @@ def apply_schedule_updates(
                 f"missing {wf}; copy templates/instance/.github/workflows/pctx-sync.yml "
                 "or re-run pctx init"
             )
-        rewrite_workflow_cron(wf, utc_cron)
+        original_wf = wf.read_text(encoding="utf-8")
+        new_wf = planned_workflow_cron(original_wf, utc_cron, origin=str(wf))
+    if wf is not None and original_wf is not None and new_wf is not None:
+        if new_wf != original_wf:
+            wf.write_text(new_wf, encoding="utf-8")
+        try:
+            path.write_text(patched, encoding="utf-8")
+        except Exception:
+            wf.write_text(original_wf, encoding="utf-8")
+            raise
+    else:
+        path.write_text(patched, encoding="utf-8")
     return load_instance_config(root), utc_cron, local_cron
 
 
