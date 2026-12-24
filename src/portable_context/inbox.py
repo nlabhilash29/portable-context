@@ -212,14 +212,13 @@ def apply_proposal(
             meta["project"] = project
             tagged = project
     if str(meta.get("type") or "") == "project":
-        from portable_context.bundle import SLUG_PATTERN, _require_folder_slug
+        from portable_context.bundle import SLUG_PATTERN
 
         if not tagged:
             raise ValueError(
                 "type: project requires a valid project: slug "
                 f"matching {SLUG_PATTERN}; never derived from id"
             )
-        _require_folder_slug(tagged)
 
     findings = scan_proposal_text(
         raw, origin=proposal_path, extra=load_extra_patterns(instance_root)
@@ -234,6 +233,29 @@ def apply_proposal(
     ident = str(meta.get("id") or "")
     existing = _find_by_id(instance_root, ident) if ident else None
     updating = action == "update" or (action == "add" and existing is not None)
+    if tagged:
+        from portable_context.bundle import require_listable_project
+
+        require_listable_project(instance_root, tagged)
+    if updating and existing is not None and tagged:
+        from portable_context.bundle import project_slug_for
+
+        old_meta, _old_body = split_frontmatter(existing.read_text(encoding="utf-8"))
+        existing_bundle = project_slug_for(instance_root, existing)
+        existing_tag = str(old_meta.get("project") or "").strip()
+        if existing_bundle is not None and tagged != existing_bundle:
+            raise ValueError(
+                f"refusing to change bundle for {ident!r} from {existing_bundle!r} "
+                f"to {tagged!r}; propose a new concept instead"
+            )
+        if existing_bundle is None and tagged != existing_tag:
+            raise ValueError(
+                f"refusing to change bundle for {ident!r}; propose a new concept instead"
+            )
+        if existing_tag and tagged != existing_tag:
+            raise ValueError(
+                f"refusing to change bundle for {ident!r}; propose a new concept instead"
+            )
     concept_meta = _concept_meta(meta, update=updating)
     today = datetime.now(timezone.utc).date().isoformat()
     concept_meta["updated_at"] = today

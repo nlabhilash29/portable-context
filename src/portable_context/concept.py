@@ -290,19 +290,6 @@ def _safe_id_segment(ident: str) -> str:
     return slug or "untitled"
 
 
-def _require_existing_bundle(instance_root: Path, slug: str) -> str:
-    from portable_context.bundle import _require_folder_slug
-
-    bundle = _require_folder_slug(slug)
-    bdir = Path(instance_root) / "projects" / bundle
-    if bdir.is_symlink() or not bdir.is_dir():
-        raise ValueError(
-            f"bundle projects/{bundle}/ doesn't exist; create it first "
-            "(e.g. with `pctx import`)"
-        )
-    return bundle
-
-
 def destination_for(meta: dict[str, Any], instance_root: Path) -> Path:
     type_name = str(meta.get("type") or "fact")
     folder = TYPE_DIR.get(type_name, "profile")
@@ -310,17 +297,19 @@ def destination_for(meta: dict[str, Any], instance_root: Path) -> Path:
     slug = _safe_id_segment(ident)
     raw_project = str(meta.get("project") or "").strip()
     if type_name == "project":
-        from portable_context.bundle import SLUG_PATTERN
+        from portable_context.bundle import SLUG_PATTERN, require_listable_project
 
         if not raw_project:
             raise ValueError(
                 "type: project requires a valid project: slug "
                 f"matching {SLUG_PATTERN}; never derived from id"
             )
-        bundle = _require_existing_bundle(instance_root, raw_project)
+        bundle = require_listable_project(instance_root, raw_project)
         return instance_root / "projects" / bundle / "context.md"
     if raw_project:
-        bundle = _require_existing_bundle(instance_root, raw_project)
+        from portable_context.bundle import require_listable_project
+
+        bundle = require_listable_project(instance_root, raw_project)
         if type_name == "decision":
             return instance_root / "projects" / bundle / "decisions" / f"{slug}.md"
         return instance_root / "projects" / bundle / "knowledge" / f"{slug}.md"

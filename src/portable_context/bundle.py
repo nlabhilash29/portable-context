@@ -482,6 +482,24 @@ def list_project_slugs(
     return slugs
 
 
+def require_listable_project(root: Path, slug: str) -> str:
+    """Refuse unless ``slug`` is a valid, existing, listable bundle folder.
+
+    Same structural check as ``list_project_slugs``: ``projects/<slug>/`` with
+    ``context.md`` or ``manifest.yaml``. Denied/ignored bundles still count so
+    apply can collide on their ids without creating a second copy.
+    """
+    text = _require_folder_slug(slug)
+    known = list_project_slugs(root, include_denied=True, include_ignored=True)
+    if text not in known:
+        raise BundleError(
+            f"unknown project {text!r}; projects/{text}/ must be an existing "
+            "bundle with context.md or manifest.yaml "
+            "(create it first with `pctx import`)"
+        )
+    return text
+
+
 def load_manifest(root: Path, slug: str) -> Manifest:
     if not bundle_is_safe(root, slug):
         raise BundleError(f"unreadable project bundle {slug!r}")
