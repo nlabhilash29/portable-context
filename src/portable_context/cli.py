@@ -117,21 +117,19 @@ def pull(
     if slugs:
         root = _instance_path(Path(instance_path) if instance_path else None)
         target = Path(dest).expanduser().resolve() if dest else Path.cwd()
-        if dry_run:
-            prefix = "DRY-RUN would write:"
-            click.echo(f"instance: {root}")
-            click.echo(prefix)
-            for slug in slugs:
-                click.echo(f"  {target / 'AGENTS.md'}  # {slug}")
-            return
         try:
             written = pull_projects(
-                root, list(slugs), target, harnesses=list(harnesses) or None
+                root,
+                list(slugs),
+                target,
+                harnesses=list(harnesses) or None,
+                dry_run=dry_run,
             )
         except (BundleError, ConceptParseError, ValueError) as exc:
             raise click.ClickException(str(exc)) from exc
         click.echo(f"instance: {root}")
-        click.echo("wrote:")
+        prefix = "DRY-RUN would write:" if dry_run else "wrote:"
+        click.echo(prefix)
         for path in written:
             click.echo(f"  {path}")
         return

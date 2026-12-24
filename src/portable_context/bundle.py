@@ -111,6 +111,136 @@ def is_denied_slug(root: Path, slug: str) -> bool:
     return slug.casefold() in deny_projects(root)
 
 
+def normalized_privacy(value: Any) -> str:
+    """Allowlist: only ``public_ok`` (strip + casefold) is exportable."""
+    text = str(value or "").strip().casefold()
+    if text == "public_ok":
+        return "public_ok"
+    return "instance_only"
+
+
+def is_exportable(manifest: Manifest | str | None) -> bool:
+    """True only when normalized privacy is ``public_ok``. Everything else is instance_only."""
+    if isinstance(manifest, Manifest):
+        return normalized_privacy(manifest.privacy) == "public_ok"
+    return normalized_privacy(manifest) == "public_ok"
+
+
+_SYMLINK_WALK_SKIP = {
+    ".git",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "node_modules",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "dist",
+    "build",
+}
+
+
+def collect_symlinks(root: Path) -> list[Path]:
+    """Every symlink under ``root`` (does not follow symlink directories)."""
+    root = Path(root)
+    found: list[Path] = []
+    if not root.exists():
+        return found
+    if root.is_symlink():
+        return [root]
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        base = Path(dirpath)
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d not in _SYMLINK_WALK_SKIP and not (base / d).is_symlink()
+        ]
+        try:
+            names = list(Path(dirpath).iterdir())
+        except OSError:
+            continue
+        for path in names:
+            try:
+                if path.is_symlink():
+                    found.append(path)
+            except OSError:
+                continue
+    return found
+
+
+def _symlinks_along(base: Path, target: Path) -> list[Path]:
+    """Symlinks from ``base`` through ``target`` (inclusive)."""
+    found: list[Path] = []
+    base = Path(base)
+    target = Path(target)
+    if base.is_symlink():
+        found.append(base)
+    try:
+        rel = target.relative_to(base)
+    except ValueError:
+        if target.is_symlink():
+            found.append(target)
+        return found
+    current = base
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            found.append(current)
+            break
+    return found
+
+
+def collect_dest_symlinks(dest: Path) -> list[Path]:
+    """Symlinks on dest, under dest, or on dest write-target paths."""
+    dest = Path(dest)
+    found: list[Path] = []
+    if dest.is_symlink():
+        found.append(dest)
+        return found
+    if dest.exists() and dest.is_dir():
+        found.extend(collect_symlinks(dest))
+    for rel in (
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        "render",
+        ".cursor",
+        "claude-project",
+        "chatgpt-project",
+        "grok-project",
+        "skills",
+    ):
+        found.extend(_symlinks_along(dest, dest / rel))
+    # unique preserve order
+    seen: set[str] = set()
+    out: list[Path] = []
+    for path in found:
+        key = str(path)
+        if key not in seen:
+            seen.add(key)
+            out.append(path)
+    return out
+
+
+def refuse_symlinks(root: Path, *, dest: Path | None = None) -> None:
+    """Refuse to operate if any symlink exists in the instance or dest write targets."""
+    found = collect_symlinks(Path(root))
+    if dest is not None:
+        found.extend(collect_dest_symlinks(Path(dest)))
+    seen: set[str] = set()
+    uniq: list[Path] = []
+    for path in found:
+        key = str(path)
+        if key not in seen:
+            seen.add(key)
+            uniq.append(path)
+    if uniq:
+        listing = "\n".join(f"  {p}" for p in uniq)
+        raise BundleError(
+            "refusing to operate: symlink(s) in instance or write targets:\n" + listing
+        )
+
+
 def project_slug_for(root: Path, path: Path) -> str | None:
     try:
         rel = Path(path).resolve().relative_to(Path(root).resolve())
@@ -197,7 +327,9 @@ def safe_read_bundle_file(root: Path, slug: str, rel: str) -> str | None:
     return path.read_text(encoding="utf-8")
 
 
-def list_project_slugs(root: Path, *, include_denied: bool = False) -> list[str]:
+def list_project_slugs(
+    root: Path, *, include_denied: bool = False, include_ignored: bool = False
+) -> list[str]:
     root = Path(root).expanduser().resolve()
     projects = projects_dir(root)
     if projects is None:
@@ -214,7 +346,7 @@ def list_project_slugs(root: Path, *, include_denied: bool = False) -> list[str]
             continue
         if not include_denied and is_denied_slug(root, child.name):
             continue
-        if bundle_is_ignored(root, child.name):
+        if not include_ignored and bundle_is_ignored(root, child.name):
             continue
         slugs.append(child.name)
     return slugs
@@ -281,7 +413,9 @@ def _load_yaml(path: Path) -> dict[str, Any]:
 
 
 def _read_ignore_patterns(path: Path) -> list[str]:
-    if path.is_symlink() or not path.is_file():
+    if path.is_symlink():
+        raise BundleError(f"refusing to read symlink ignore file {path}")
+    if not path.is_file():
         return []
     patterns: list[str] = []
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -380,14 +514,12 @@ def bundle_is_ignored(root: Path, slug: str) -> bool:
 
 def bundle_omitted_from_export(root: Path, slug: str) -> bool:
     """True when dest/upload must not include this slug (fail closed)."""
-    if is_denied_slug(root, slug):
+    if is_denied_slug(root, slug) or bundle_is_ignored(root, slug):
         return True
     try:
-        if load_manifest(root, slug).privacy == "instance_only":
-            return True
+        return not is_exportable(load_manifest(root, slug))
     except BundleError:
         return True
-    return bundle_is_ignored(root, slug)
 
 
 def visible_attach(root: Path, slugs: list[str]) -> list[str]:
@@ -522,6 +654,7 @@ def render_bundle_markdown(
 ) -> str:
     """Compile thin core + named bundles (and attach, budgeted)."""
     root = Path(root).expanduser().resolve()
+    refuse_symlinks(root)
     seen: list[str] = []
     omitted_attached = 0
     for slug in slugs:
@@ -593,7 +726,7 @@ def exportable_slugs(root: Path, slugs: list[str]) -> list[str]:
     out: list[str] = []
     for slug in slugs:
         manifest = load_manifest(root, slug)
-        if manifest.privacy == "instance_only":
+        if not is_exportable(manifest):
             raise BundleError(
                 f"project {slug!r} is instance_only; refusing dest AGENTS.md / upload export. "
                 f"To opt in, set `privacy: public_ok` in projects/{slug}/manifest.yaml"
@@ -614,14 +747,10 @@ def _validate_pull_harnesses(harnesses: list[str]) -> None:
 def _write_upload_files(
     root: Path, slugs: list[str], dest: Path, extra: list[re.Pattern[str]]
 ) -> list[Path]:
-    """Slice-3 paste files: ``render/chatgpt-<slug>.txt`` and ``claude-project-<slug>.md``."""
+    """Dest-only paste files: ``render/chatgpt-<slug>.txt`` and ``claude-project-<slug>.md``."""
     written: list[Path] = []
     render_dir = dest / "render"
     render_dir.mkdir(parents=True, exist_ok=True)
-    inst_render = Path(root) / "render"
-    inst_render.mkdir(parents=True, exist_ok=True)
-    proj_dir = inst_render / "projects"
-    proj_dir.mkdir(parents=True, exist_ok=True)
     for slug in slugs:
         body = render_bundle_markdown(root, [slug], allow_instance_only=False)
         _refuse_findings(f"render/chatgpt-{slug}.txt", body, extra=extra)
@@ -630,18 +759,7 @@ def _write_upload_files(
         gpt.write_text(body, encoding="utf-8")
         claude_proj = render_dir / f"claude-project-{slug}.md"
         claude_proj.write_text(body, encoding="utf-8")
-        (inst_render / f"chatgpt-{slug}.txt").write_text(body, encoding="utf-8")
-        (inst_render / f"claude-project-{slug}.md").write_text(body, encoding="utf-8")
-        (proj_dir / f"{slug}.md").write_text(body, encoding="utf-8")
-        written.extend(
-            [
-                gpt,
-                claude_proj,
-                inst_render / f"chatgpt-{slug}.txt",
-                inst_render / f"claude-project-{slug}.md",
-                proj_dir / f"{slug}.md",
-            ]
-        )
+        written.extend([gpt, claude_proj])
     return written
 
 
@@ -764,6 +882,76 @@ def _write_native_harness(
     return written
 
 
+def _planned_dest_paths(
+    slugs: list[str],
+    dest: Path,
+    harnesses: list[str],
+    *,
+    native: bool = True,
+) -> list[Path]:
+    dest = Path(dest)
+    paths: list[Path] = []
+    workdir = [h for h in harnesses if h in WORKDIR_HARNESSES]
+    natives = [h for h in harnesses if h in NATIVE_HARNESSES]
+    write_paste = (not native) or (not harnesses) or bool(workdir)
+    if native and workdir:
+        if any(h in workdir for h in ("cursor", "codex")):
+            paths.append(dest / "AGENTS.md")
+            if "cursor" in workdir:
+                paths.append(dest / ".cursor" / "rules" / "portable-context.md")
+        if any(h in workdir for h in ("claude-code", "cursor")):
+            paths.append(dest / "CLAUDE.md")
+        if "gemini" in workdir:
+            paths.append(dest / "GEMINI.md")
+    if write_paste:
+        for slug in slugs:
+            paths.append(dest / "render" / f"chatgpt-{slug}.txt")
+            paths.append(dest / "render" / f"claude-project-{slug}.md")
+    if native:
+        for harness in natives:
+            for slug in slugs:
+                if harness == "claude-project":
+                    paths.append(dest / "claude-project" / slug / "instructions.md")
+                elif harness == "chatgpt-project":
+                    paths.append(dest / "chatgpt-project" / slug / "instructions.txt")
+                elif harness == "grok":
+                    paths.append(dest / "grok-project" / slug / "instructions.md")
+                elif harness == "grok-bot":
+                    paths.append(dest / "skills" / slug / "SKILL.md")
+    return paths
+
+
+def validate_pull(
+    root: Path,
+    slugs: list[str],
+    dest: Path,
+    harnesses: list[str] | None = None,
+    *,
+    native: bool = True,
+) -> list[str]:
+    """Same checks as a real pull: symlink, denied, ignored, unknown, exportable, harness."""
+    root = Path(root).expanduser().resolve()
+    dest = Path(dest).expanduser().resolve()
+    refuse_symlinks(root, dest=dest)
+    if native:
+        names = list(harnesses) if harnesses is not None else ["cursor", "claude-code"]
+    else:
+        names = list(harnesses or [])
+    _validate_pull_harnesses(names)
+    known = set(list_project_slugs(root, include_denied=True))
+    for slug in slugs:
+        if is_denied_slug(root, slug):
+            raise BundleError(f"project {slug!r} is denied (privacy.deny_projects)")
+        if bundle_is_ignored(root, slug):
+            raise BundleError(f"project {slug!r} is ignored")
+        if not bundle_is_safe(root, slug):
+            raise BundleError(f"unreadable project bundle {slug!r}")
+        if slug not in known:
+            raise BundleError(f"unknown project {slug!r}")
+    exportable_slugs(root, slugs)
+    return names
+
+
 def write_dest_render(
     root: Path,
     slugs: list[str],
@@ -771,18 +959,17 @@ def write_dest_render(
     *,
     harnesses: list[str] | None = None,
     native: bool = True,
+    dry_run: bool = False,
 ) -> list[Path]:
     """Write project files into ``dest``. Scans rendered bytes; fails closed."""
     root = Path(root).expanduser().resolve()
     dest = Path(dest).expanduser().resolve()
+    names = validate_pull(root, slugs, dest, harnesses, native=native)
+    if dry_run:
+        return _planned_dest_paths(slugs, dest, names, native=native)
     dest.mkdir(parents=True, exist_ok=True)
     extra = load_extra_patterns(root)
-    exportable_slugs(root, slugs)
-    if native:
-        harnesses = list(harnesses) if harnesses is not None else ["cursor", "claude-code"]
-    else:
-        harnesses = list(harnesses or [])
-    _validate_pull_harnesses(harnesses)
+    harnesses = names
     written: list[Path] = []
 
     workdir = [h for h in harnesses if h in WORKDIR_HARNESSES]
@@ -836,11 +1023,14 @@ def pull_projects(
     dest: Path,
     *,
     harnesses: list[str] | None = None,
+    dry_run: bool = False,
 ) -> list[Path]:
     from portable_context.compile import compile_instance
 
-    compile_instance(root)
-    return write_dest_render(root, slugs, dest, harnesses=harnesses)
+    validate_pull(root, slugs, dest, harnesses)
+    if not dry_run:
+        compile_instance(root)
+    return write_dest_render(root, slugs, dest, harnesses=harnesses, dry_run=dry_run)
 
 
 def slugify_folder(name: str) -> str:
@@ -881,30 +1071,32 @@ def parse_import_map(values: list[str], base: Path) -> dict[str, Path]:
 
 
 def ensure_project_context(text: str, *, slug: str, title: str) -> str:
-    """Keep valid project frontmatter; otherwise wrap the file as a project concept."""
+    """Write project frontmatter with ``privacy: instance_only``, ignoring source privacy."""
     from portable_context.concept import dump_frontmatter, split_frontmatter
 
+    meta: dict[str, Any] = {}
+    body = text
     if text.startswith("---"):
         try:
-            meta, body = split_frontmatter(text)
+            parsed, rest = split_frontmatter(text)
         except (yaml.YAMLError, ValueError):
-            meta, body = {}, text
-        if isinstance(meta, dict) and meta.get("type"):
-            return text if text.endswith("\n") else text + "\n"
-        body = body or text
-    else:
-        meta, body = {}, text
-    wrapped = {
-        "type": "project",
-        "id": f"project.{slug}",
-        "title": title,
-        "permalink": f"project-{slug}",
-        "status": "active",
-        "privacy": "instance_only",
-        "generated": True,
-        "verified": False,
-    }
-    return dump_frontmatter(wrapped, body)
+            parsed, rest = {}, text
+        if isinstance(parsed, dict):
+            meta = dict(parsed)
+            body = rest
+        else:
+            body = text
+    meta.setdefault("type", "project")
+    meta.setdefault("id", f"project.{slug}")
+    meta.setdefault("title", title)
+    meta.setdefault("permalink", f"project-{slug}")
+    meta.setdefault("status", "active")
+    meta["privacy"] = "instance_only"
+    if "generated" not in meta:
+        meta["generated"] = True
+    if "verified" not in meta:
+        meta["verified"] = False
+    return dump_frontmatter(meta, body)
 
 
 def _iter_import_files(folder: Path) -> list[Path]:
@@ -978,6 +1170,7 @@ def plan_imports(
     if mapping:
         for map_slug, map_path in mapping.items():
             plans.append(_plan_one(map_path, map_slug, extra, scan_root))
+        _reject_duplicate_slugs(plans)
         return plans
     if slug:
         return [_plan_one(source, slugify_folder(slug), extra, scan_root)]
@@ -999,8 +1192,11 @@ def plan_imports(
         or any((child / name).is_dir() for name in KNOWLEDGE_DIR_NAMES)
     ]
     if child_plans:
+        _reject_duplicate_slugs(child_plans)
         return child_plans
-    return [_plan_one(source, slugify_folder(source.name), extra, scan_root)]
+    plans = [_plan_one(source, slugify_folder(source.name), extra, scan_root)]
+    _reject_duplicate_slugs(plans)
+    return plans
 
 
 def format_import_plans(plans: list[ImportPlan]) -> str:
@@ -1154,7 +1350,7 @@ def apply_import_plan(
         concept = parse_concept(staging / "context.md")
         if concept is not None:
             manifest.title = concept.title or title
-            manifest.privacy = concept.privacy or "instance_only"
+        manifest.privacy = "instance_only"
         (staging / "manifest.yaml").write_text(
             yaml.safe_dump(manifest.to_dict(), sort_keys=False, allow_unicode=True),
             encoding="utf-8",
@@ -1183,14 +1379,27 @@ def _bundle_occupied(dest: Path) -> bool:
     return any(p.name.startswith(".") is False for p in dest.iterdir())
 
 
+def _reject_duplicate_slugs(plans: list[ImportPlan]) -> None:
+    seen: dict[str, str] = {}
+    for plan in plans:
+        key = plan.slug.casefold()
+        if key in seen:
+            raise BundleError(
+                f"duplicate destination slug {plan.slug!r} (collides with {seen[key]!r})"
+            )
+        seen[key] = plan.slug
+
+
 def apply_import_plans(
     instance_root: Path,
     plans: list[ImportPlan],
     *,
     force: bool = False,
 ) -> list[Path]:
-    """Preflight every destination, then apply. Roll back bundles this run created."""
+    """Preflight every destination, then apply. Back up overwrites; roll back on failure."""
     instance_root = Path(instance_root).expanduser().resolve()
+    refuse_symlinks(instance_root)
+    _reject_duplicate_slugs(plans)
     if (instance_root / "projects").is_symlink():
         raise BundleError("refusing to import: projects/ is a symlink")
     occupied = [
@@ -1208,21 +1417,37 @@ def apply_import_plans(
         dest = bundle_dir(instance_root, plan.slug)
         if dest.is_symlink():
             raise BundleError(f"refusing to import over symlink {dest}")
+    pid = os.getpid()
+    backups: list[tuple[Path, Path]] = []
     created: list[Path] = []
     written: list[Path] = []
     try:
         for plan in plans:
             dest = bundle_dir(instance_root, plan.slug)
-            existed = _bundle_occupied(dest)
-            path = apply_import_plan(instance_root, plan, force=force)
+            occupied_before = _bundle_occupied(dest)
+            if occupied_before:
+                backup = dest.with_name(f".{dest.name}.import-bak-{pid}")
+                if backup.exists():
+                    shutil.rmtree(backup)
+                dest.rename(backup)
+                backups.append((dest, backup))
+            path = apply_import_plan(instance_root, plan, force=True)
             written.append(path)
-            if not existed:
+            if not occupied_before:
                 created.append(path)
+        for _dest, backup in backups:
+            if backup.exists():
+                shutil.rmtree(backup, ignore_errors=True)
         return written
     except BaseException:
         for path in created:
             if path.exists() and not path.is_symlink():
                 shutil.rmtree(path, ignore_errors=True)
+        for dest, backup in backups:
+            if dest.exists() and dest != backup:
+                shutil.rmtree(dest, ignore_errors=True)
+            if backup.exists():
+                backup.rename(dest)
         raise
 
 
@@ -1275,10 +1500,32 @@ def knowledge_index(root: Path, slug: str) -> list[dict[str, str]]:
     return items
 
 
+def hidden_core_tokens(root: Path) -> set[str]:
+    """Casefolded slugs and titles that must not appear in CORE (denied, ignored, not exportable)."""
+    tokens: set[str] = set()
+    for slug in list_project_slugs(root, include_denied=True, include_ignored=True):
+        hide = is_denied_slug(root, slug) or bundle_is_ignored(root, slug)
+        title = slug
+        try:
+            manifest = load_manifest(root, slug)
+            title = manifest.title or slug
+            if not is_exportable(manifest):
+                hide = True
+        except BundleError:
+            hide = True
+        if hide:
+            tokens.add(slug.casefold())
+            folded_title = str(title).strip().casefold()
+            if folded_title:
+                tokens.add(folded_title)
+    return {t for t in tokens if t}
+
+
 def filter_index_line(line: str, denied: set[str]) -> bool:
     """Return True to keep the CORE index line.
 
-    Drops a line that names a denied slug as a whole word or as ``projects/<slug>``.
+    Drops a line that names a hidden slug, ``projects/<slug>``, or manifest title
+    (case-insensitive whole-token match).
     """
     if not denied:
         return True
@@ -1286,6 +1533,8 @@ def filter_index_line(line: str, denied: set[str]) -> bool:
     normalized = folded.replace("\\", "/")
     for slug in denied:
         s = slug.casefold()
+        if not s:
+            continue
         if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(s)}(?![A-Za-z0-9_-])", folded):
             return False
         if f"projects/{s}" in normalized:

@@ -33,6 +33,9 @@ def install(
 ) -> list[Path]:
     home = (Path(home).expanduser() if home else Path.home()).resolve()
     instance_root = Path(instance_root).expanduser().resolve()
+    from portable_context.bundle import refuse_symlinks
+
+    refuse_symlinks(instance_root)
     compile_instance(instance_root)
 
     for h in harnesses:

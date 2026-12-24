@@ -80,19 +80,48 @@ def compile_core(instance: Instance) -> str:
     pinned_decisions = pinned_decisions[:3]
     projects = [c for c in active if c.type == "project"]
 
-    from portable_context.bundle import deny_projects, filter_index_line, is_denied_slug, project_slug_for
+    from portable_context.bundle import (
+        BundleError,
+        bundle_is_ignored,
+        filter_index_line,
+        hidden_core_tokens,
+        is_denied_slug,
+        is_exportable,
+        is_path_ignored,
+        load_manifest,
+        project_slug_for,
+    )
 
-    denied = deny_projects(instance.root)
+    hidden = hidden_core_tokens(instance.root)
     kept = []
     for concept in projects:
         slug = project_slug_for(instance.root, concept.path)
-        if slug and is_denied_slug(instance.root, slug):
+        if slug and (
+            is_denied_slug(instance.root, slug)
+            or bundle_is_ignored(instance.root, slug)
+            or slug.casefold() in hidden
+        ):
+            continue
+        if slug:
+            try:
+                if not is_exportable(load_manifest(instance.root, slug)):
+                    continue
+            except BundleError:
+                continue
+        elif not is_exportable(concept.privacy):
             continue
         kept.append(concept)
     projects = kept
 
     index_path = instance.root / "projects" / "_index.md"
-    index_body = index_path.read_text(encoding="utf-8") if index_path.is_file() else ""
+    if (
+        index_path.is_symlink()
+        or not index_path.is_file()
+        or is_path_ignored(instance.root, index_path)
+    ):
+        index_body = ""
+    else:
+        index_body = index_path.read_text(encoding="utf-8")
 
     name = instance.config.get("name") or instance.root.name
 
@@ -142,12 +171,12 @@ def compile_core(instance: Instance) -> str:
 
         _, body = split_frontmatter(index_body)
         for line in body.strip().splitlines():
-            if line.strip() and filter_index_line(line, denied):
+            if line.strip() and filter_index_line(line, hidden):
                 lines.append(line.rstrip())
         lines.append("")
     elif index_body.strip():
         for line in index_body.strip().splitlines():
-            if line.strip() and not line.startswith("#") and filter_index_line(line, denied):
+            if line.strip() and not line.startswith("#") and filter_index_line(line, hidden):
                 lines.append(line.rstrip())
         lines.append("")
     elif projects:
@@ -230,6 +259,9 @@ def validate_instance(instance: Instance) -> list[str]:
 
 
 def compile_instance(root: Path) -> dict[str, Path]:
+    from portable_context.bundle import refuse_symlinks
+
+    refuse_symlinks(Path(root))
     instance = load_instance(root)
     errors = validate_instance(instance)
     if errors:

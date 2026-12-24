@@ -9,11 +9,13 @@ from typing import Any
 
 from portable_context.bundle import (
     is_denied_slug,
+    is_exportable,
     is_path_ignored,
     knowledge_index,
     list_project_slugs,
     load_manifest,
     project_slug_for,
+    refuse_symlinks,
     render_bundle_markdown,
     safe_read_bundle_file,
     visible_attach,
@@ -32,7 +34,7 @@ def _http_serves_instance_only() -> bool:
 
 
 def _refuse_instance_only(http: bool, privacy: str) -> bool:
-    return bool(http) and privacy == "instance_only" and not _http_serves_instance_only()
+    return bool(http) and not is_exportable(privacy) and not _http_serves_instance_only()
 from portable_context.compile import compile_instance
 from portable_context.concept import (
     GENERATED_DIR_NAMES,
@@ -77,7 +79,7 @@ def _allowed_slugs(
     if allow_cross_project:
         slugs = set(list_project_slugs(root))
         if http and not _http_serves_instance_only():
-            slugs = {s for s in slugs if load_manifest(root, s).privacy != "instance_only"}
+            slugs = {s for s in slugs if is_exportable(load_manifest(root, s))}
         return slugs
     if not project:
         return None
@@ -109,14 +111,15 @@ def _concept_visible(root: Path, concept: Concept, allowed: set[str] | None) -> 
 
 def list_projects(instance_root: Path, *, http: bool = False) -> list[dict[str, Any]]:
     root = Path(instance_root).expanduser().resolve()
+    refuse_symlinks(root)
     out: list[dict[str, Any]] = []
     for slug in list_project_slugs(root):
         manifest = load_manifest(root, slug)
+        if http and not _http_serves_instance_only() and not is_exportable(manifest):
+            continue
         attach = visible_attach(root, list(manifest.attach))
         if http and not _http_serves_instance_only():
-            attach = [
-                a for a in attach if load_manifest(root, a).privacy != "instance_only"
-            ]
+            attach = [a for a in attach if is_exportable(load_manifest(root, a))]
         out.append(
             {
                 "slug": slug,
@@ -132,6 +135,7 @@ def get_project_context(
     instance_root: Path, project: str, *, http: bool = False
 ) -> dict[str, Any]:
     root = Path(instance_root).expanduser().resolve()
+    refuse_symlinks(root)
     if _core_stale(root):
         compile_instance(root)
     if is_denied_slug(root, project):
@@ -152,7 +156,7 @@ def get_project_context(
     data = manifest.to_dict()
     attach = visible_attach(root, list(manifest.attach))
     if http and not _http_serves_instance_only():
-        attach = [a for a in attach if load_manifest(root, a).privacy != "instance_only"]
+        attach = [a for a in attach if is_exportable(load_manifest(root, a))]
     data["attach"] = attach
     return {
         "slug": project,
@@ -203,6 +207,7 @@ def _observations(body: str) -> str:
 def get_core(instance_root: Path) -> str:
     """Return compiled CORE.md, compiling first if it is missing or stale."""
     root = Path(instance_root).expanduser().resolve()
+    refuse_symlinks(root)
     if _core_stale(root):
         compile_instance(root)
     return (root / "CORE.md").read_text(encoding="utf-8")
@@ -219,6 +224,7 @@ def search_context(
 ) -> list[dict[str, Any]]:
     """Case-insensitive search over titles, tags, and Observations. Capped."""
     root = Path(instance_root).expanduser().resolve()
+    refuse_symlinks(root)
     needle = (query or "").strip().lower()
     if not needle:
         return []
@@ -274,6 +280,7 @@ def read_note(
 ) -> str:
     """Read a parsed concept by id, permalink, or exact concept-file path."""
     root = Path(instance_root).expanduser().resolve()
+    refuse_symlinks(root)
     token = (permalink or "").strip()
     if not token:
         raise ValueError("permalink is required")
@@ -329,6 +336,7 @@ def propose_update(
 ) -> Path:
     """Write a schema-valid inbox proposal. Secrets/PII are redacted at write. Never applies."""
     root = Path(instance_root).expanduser().resolve()
+    refuse_symlinks(root)
     if project and is_denied_slug(root, project):
         raise PermissionError(f"project {project!r} is denied")
     meta = {

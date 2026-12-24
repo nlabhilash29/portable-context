@@ -81,13 +81,15 @@ def test_symlink_does_not_leak_denied(jordan: Path, tmp_path: Path) -> None:
     alias.symlink_to(os.path.relpath(onboard, knowledge))
     assert alias.is_symlink()
 
-    assert canary not in render_bundle_markdown(jordan, ["atlas"])
-    assert not any("alias1" in row["path"] for row in knowledge_index(jordan, "atlas"))
-
+    with pytest.raises(BundleError, match="symlink"):
+        render_bundle_markdown(jordan, ["atlas"])
     dest = tmp_path / "out"
-    pull_projects(jordan, ["atlas"], dest)
-    assert canary not in _blob(dest)
+    with pytest.raises(BundleError, match="symlink"):
+        pull_projects(jordan, ["atlas"], dest)
+    if dest.exists():
+        assert canary not in _blob(dest)
 
+    alias.unlink()
     src = tmp_path / "imp"
     (src / "knowledge").mkdir(parents=True)
     (src / "README.md").write_text("# Fine\n\nNo secrets in this import.\n", encoding="utf-8")

@@ -168,8 +168,8 @@ Instance-level `decisions/` remains for cross-cutting calls. `world/` and
 
 - `AGENTS.md` and/or `CLAUDE.md` — Core stub + Atlas context (+ attached)
 - `.cursor/rules/` if `--harness cursor`
-- `render/chatgpt-atlas.txt` and `render/claude-project-atlas.md` as
-  **uploadable** ChatGPT / Claude Projects files (not live API install)
+- dest `render/chatgpt-atlas.txt` and `render/claude-project-atlas.md` as
+  **uploadable** ChatGPT / Claude Projects files (not copied into the instance)
 
 Gemini stays a documented rulesync target (`docs/harnesses.md`); pull can
 emit `GEMINI.md` in the dest when `--harness gemini` is implemented.

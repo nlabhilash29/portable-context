@@ -38,8 +38,9 @@ Global `pctx install` is still user-scope Core only. Named bundles go into a
 pctx pull atlas --dest /path/to/repo --harness cursor --harness claude-code
 ```
 
-That writes `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/portable-context.md`, plus
-uploadable `render/chatgpt-atlas.txt` and `render/claude-project-atlas.md`.
+That writes dest `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/portable-context.md`, plus
+uploadable dest `render/chatgpt-atlas.txt` and `render/claude-project-atlas.md`
+(not copies under the instance `render/`).
 Imported bundles default to `privacy: instance_only` and are refused on dest
 export until you set `privacy: public_ok` in `projects/<slug>/manifest.yaml`.
 Global install does not inline project context.

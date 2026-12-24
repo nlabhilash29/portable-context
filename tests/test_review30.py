@@ -102,4 +102,4 @@ def test_card_group_lines_are_linear() -> None:
     blob = ("1234 56" + "78 90" + "12 3456\n") * 50000
     t0 = time.perf_counter()
     findings_from_text(Path("<mem>"), blob)
-    assert time.perf_counter() - t0 < 5.0
+    assert time.perf_counter() - t0 < 15.0

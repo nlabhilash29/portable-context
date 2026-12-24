@@ -79,7 +79,7 @@ projects/<slug>/
   .pctxignore
 inbox/    archive/   logs/
 CORE.md          # generated
-render/          # chatgpt-custom-instructions.txt + chatgpt-<slug>.txt
+render/          # chatgpt-custom-instructions.txt (compile). Pull writes dest/render/ only.
 # pctx pull --harness grok|claude-project|chatgpt-project|grok-bot writes
 # harness-native folders in --dest (instructions + files/ or SKILL.md)
 .rulesync/       # generated input for rulesync (do not hand-edit)
