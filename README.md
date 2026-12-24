@@ -78,10 +78,6 @@ pctx import --from ~/notes --dry-run    # any folder layout; scanner prints firs
 # To pull into a dest repo, set privacy: public_ok in projects/<slug>/manifest.yaml
 ```
 
-If GitHub still shows **Fork** instead of **Use this template**, enable
-Template repository in the repo Settings (the automation token cannot PATCH
-`is_template`).
-
 ## Five-minute harness quickstarts
 
 Synthetic slug: `atlas` from `examples/jordan-vale`. Copy-paste, then swap
