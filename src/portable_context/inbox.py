@@ -232,7 +232,11 @@ def _concept_meta(meta: dict[str, Any], *, update: bool = False) -> dict[str, An
 
 
 def apply_proposal(
-    instance_root: Path, proposal_path: Path, *, project: str | None = None
+    instance_root: Path,
+    proposal_path: Path,
+    *,
+    project: str | None = None,
+    touched: list[Path] | None = None,
 ) -> Path:
     from portable_context.bundle import refuse_symlinks
 
@@ -338,7 +342,8 @@ def apply_proposal(
         if str(merged.get("status") or "") in {"draft", "pending"}:
             merged["status"] = "active"
         existing.write_text(dump_frontmatter(merged, body or old_body), encoding="utf-8")
-        _archive_proposal(instance_root, proposal_path)
+        archived = _archive_proposal(instance_root, proposal_path)
+        _note_touched(touched, existing, archived, proposal_path)
         return existing
 
     if action == "supersede":
@@ -390,8 +395,10 @@ def apply_proposal(
                 archived = archive / f"{old_path.stem}-{n}{old_path.suffix}"
             archived.write_text(dump_frontmatter(old_meta, old_body), encoding="utf-8")
             old_path.unlink()
+            _note_touched(touched, archived, old_path)
         dest.write_text(dump_frontmatter(concept_meta, body), encoding="utf-8")
-        _archive_proposal(instance_root, proposal_path)
+        archived_proposal = _archive_proposal(instance_root, proposal_path)
+        _note_touched(touched, dest, archived_proposal, proposal_path)
         return dest
 
     dest = destination_for(concept_meta, instance_root)
@@ -403,11 +410,20 @@ def apply_proposal(
             label = occ_id if occ_id is not None else "a different file"
             raise ValueError(f"refusing to write: {dest} is occupied by {label}")
     dest.write_text(dump_frontmatter(concept_meta, body), encoding="utf-8")
-    _archive_proposal(instance_root, proposal_path)
+    archived_proposal = _archive_proposal(instance_root, proposal_path)
+    _note_touched(touched, dest, archived_proposal, proposal_path)
     return dest
 
 
-def _archive_proposal(instance_root: Path, proposal_path: Path) -> None:
+def _note_touched(touched: list[Path] | None, *paths: Path) -> None:
+    if touched is None:
+        return
+    for path in paths:
+        if path not in touched:
+            touched.append(path)
+
+
+def _archive_proposal(instance_root: Path, proposal_path: Path) -> Path:
     applied = instance_root / "inbox" / "applied"
     applied.mkdir(parents=True, exist_ok=True)
     target = applied / proposal_path.name
@@ -416,6 +432,7 @@ def _archive_proposal(instance_root: Path, proposal_path: Path) -> None:
         n += 1
         target = applied / f"{proposal_path.stem}-{n}{proposal_path.suffix}"
     shutil.move(str(proposal_path), str(target))
+    return target
 
 
 _INBOX_STEM = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{4})-(.*)$")

@@ -70,6 +70,24 @@ def test_propose_update_writes_inbox_only(jordan: Path) -> None:
     assert not (jordan / "lessons" / "lesson.mcp-note.md").exists()
 
 
+def test_propose_update_refuses_unknown_project(jordan: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="unknown project") as excinfo:
+        propose_update(
+            jordan,
+            type="lesson",
+            id="lesson.no-such-bundle",
+            title="No such",
+            body="We decided unknown slugs are refused at write time.",
+            project="not-a-real-bundle",
+        )
+    msg = str(excinfo.value)
+    assert "valid slugs:" in msg
+    assert "atlas" in msg
+    assert "onboarding" in msg
+    for path in (jordan / "inbox").glob("*.md"):
+        assert "lesson.no-such-bundle" not in path.read_text(encoding="utf-8")
+
+
 def test_propose_update_redacts_scan_findings(jordan: Path) -> None:
     token = "sk-proj-" + ("efgh" * 6)
     dest = propose_update(

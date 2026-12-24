@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -200,6 +201,87 @@ def test_sync_dedupes_near_identical(jordan: Path) -> None:
     assert not (jordan / "projects" / "atlas" / "knowledge" / "lesson.dup-b.md").exists()
 
 
+def test_sync_does_not_stage_unrelated_files(jordan: Path) -> None:
+    _git_init(jordan)
+    junk = jordan / "unrelated-local.txt"
+    junk.write_text("this must not be committed by pctx sync\n", encoding="utf-8")
+    _approved(
+        jordan,
+        ident="lesson.git-narrow",
+        title="Git narrow",
+        body="We decided sync stages only paths it wrote.",
+    )
+    result = run_sync(jordan, commit=True)
+    assert result.committed is True
+    names = subprocess.run(
+        ["git", "-C", str(jordan), "show", "--name-only", "--pretty=format:", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert "unrelated-local.txt" not in names
+    assert "lesson.git-narrow.md" in names
+    status = subprocess.run(
+        ["git", "-C", str(jordan), "status", "--porcelain", "--", "unrelated-local.txt"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    assert status.startswith("??")
+    assert junk.is_file()
+
+
+def test_sync_refuses_without_git_identity_before_apply(
+    jordan: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty_cfg = tmp_path / "empty.gitconfig"
+    empty_cfg.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty_cfg))
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(empty_cfg))
+    monkeypatch.setenv("HOME", str(tmp_path / "no-home"))
+    (tmp_path / "no-home").mkdir()
+    monkeypatch.delenv("GIT_AUTHOR_NAME", raising=False)
+    monkeypatch.delenv("GIT_AUTHOR_EMAIL", raising=False)
+    monkeypatch.delenv("PCTX_GIT_NAME", raising=False)
+    monkeypatch.delenv("PCTX_GIT_EMAIL", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": str(empty_cfg), "GIT_CONFIG_SYSTEM": str(empty_cfg), "HOME": str(tmp_path / "no-home")}
+    subprocess.run(["git", "init"], cwd=jordan, check=True, capture_output=True, env=env)
+    subprocess.run(
+        ["git", "-C", str(jordan), "-c", "user.email=pctx@example.com", "-c", "user.name=pctx", "add", "-A"],
+        check=True,
+        capture_output=True,
+        env=env,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(jordan),
+            "-c",
+            "user.email=pctx@example.com",
+            "-c",
+            "user.name=pctx",
+            "commit",
+            "-m",
+            "init",
+        ],
+        check=True,
+        capture_output=True,
+        env=env,
+    )
+    proposal = _approved(
+        jordan,
+        ident="lesson.no-ident",
+        title="No ident",
+        body="We decided identity must exist before apply.",
+    )
+    with pytest.raises(SyncError, match="user.name"):
+        run_sync(jordan, commit=True)
+    assert proposal.is_file()
+    assert not (jordan / "projects" / "atlas" / "knowledge" / "lesson.no-ident.md").exists()
+
+
 def test_sync_commits_when_clean(jordan: Path) -> None:
     _git_init(jordan)
     before = _head(jordan)
@@ -219,6 +301,35 @@ def test_sync_commits_when_clean(jordan: Path) -> None:
         text=True,
     )
     assert "pctx sync" in log.stdout
+
+
+def test_apply_all_respects_review_gate(jordan: Path) -> None:
+    pending = jordan / "inbox" / "2026-12-20T1400-cursor.md"
+    assert "review: pending" in pending.read_text(encoding="utf-8")
+    unreviewed = propose(
+        jordan,
+        meta={"type": "lesson", "id": "lesson.no-review", "title": "No review", "project": "atlas"},
+        body="We decided unreviewed items stay in inbox.",
+        harness="manual",
+    )
+    approved = _approved(
+        jordan,
+        ident="lesson.apply-all-ok",
+        title="Apply all ok",
+        body="We decided --all only merges approved proposals.",
+    )
+    runner = CliRunner()
+    result = runner.invoke(main, ["inbox", "apply", "--all", "--path", str(jordan)])
+    assert result.exit_code == 0, result.output
+    assert "skipped" in result.output
+    assert "pending or unreviewed" in result.output
+    assert pending.is_file()
+    assert unreviewed.is_file()
+    assert not approved.exists()
+    assert (jordan / "projects" / "atlas" / "knowledge" / "lesson.apply-all-ok.md").is_file()
+    dest = apply_proposal(jordan, pending)
+    assert dest.is_file()
+    assert not pending.exists()
 
 
 def test_inbox_review_approve_reject(jordan: Path) -> None:

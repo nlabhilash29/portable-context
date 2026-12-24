@@ -195,7 +195,8 @@ Try the synthetic example (no account, no keys):
 ```bash
 pctx compile --path examples/jordan-vale
 pctx install --path examples/jordan-vale --harness claude-code --harness cursor --dry-run
-pctx inbox apply --path examples/jordan-vale --all   # demo only; copy the tree first
+pctx inbox apply --path examples/jordan-vale examples/jordan-vale/inbox/2026-12-20T1400-cursor.md
+# --all applies only review: approved; the sample proposal is review: pending
 ```
 
 ## Two layers

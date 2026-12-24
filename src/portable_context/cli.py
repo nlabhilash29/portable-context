@@ -19,7 +19,7 @@ from portable_context.bundle import (
     pull_projects,
 )
 from portable_context.compile import compile_instance
-from portable_context.concept import ConceptParseError
+from portable_context.concept import ConceptParseError, split_frontmatter
 from portable_context.distill import distill_path
 from portable_context.hook import enqueue as hook_enqueue
 from portable_context.initcmd import create_private_github_repo, init_instance
@@ -377,7 +377,7 @@ def inbox_propose(
 @inbox.command("apply")
 @click.argument("proposal", type=click.Path(exists=True), required=False)
 @click.option("--path", "instance_path", type=click.Path(), default=None)
-@click.option("--all", "apply_all", is_flag=True, help="Apply every pending inbox/*.md.")
+@click.option("--all", "apply_all", is_flag=True, help="Apply every review: approved inbox/*.md.")
 @click.option("--approved", "approved_only", is_flag=True, help="Apply only proposals with review: approved.")
 @click.option("--project", "project", default=None, help="Only apply proposals tagged with this bundle.")
 def inbox_apply(
@@ -390,19 +390,33 @@ def inbox_apply(
     """Validate, scan, and merge an inbox proposal into the instance. No LLM."""
     root = _instance_path(Path(instance_path) if instance_path else None)
     paths: list[Path]
+    skipped_unreviewed = 0
     if apply_all or approved_only:
         try:
-            paths = list_inbox(
-                root, project=project, review="approved" if approved_only else None
-            )
+            all_items = list_inbox(root, project=project)
         except BundleError as exc:
             raise click.ClickException(str(exc)) from exc
+        paths = []
+        for item in all_items:
+            try:
+                meta, _body = split_frontmatter(item.read_text(encoding="utf-8"))
+            except (yaml.YAMLError, ValueError):
+                paths.append(item)
+                continue
+            if str(meta.get("review") or "").strip() == "approved":
+                paths.append(item)
+            else:
+                skipped_unreviewed += 1
+        if skipped_unreviewed:
+            click.echo(
+                f"skipped {skipped_unreviewed} pending or unreviewed proposal(s)"
+            )
     elif proposal:
         paths = [Path(proposal).expanduser().resolve()]
     else:
         raise click.ClickException("pass a proposal file, --all, or --approved")
     if not paths:
-        click.echo("inbox empty")
+        click.echo("inbox empty" if not skipped_unreviewed else "inbox: nothing approved to apply")
         return
     failed = 0
     for path in paths:

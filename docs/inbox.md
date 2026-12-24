@@ -49,10 +49,13 @@ pctx inbox import notes/session.txt --project atlas
 pctx sync
 ```
 
-MCP `propose_update` and `pctx sources run` write `review: pending`. Nightly
-`pctx sync` (and `pctx inbox apply --approved`) merge **only** `review:
-approved`. Pending and rejected stay in `inbox/`. Auto-approve is off by
-default (`sync.auto_approve: false`); scan findings are never auto-approved.
+MCP `propose_update` and `pctx sources run` write `review: pending`. `pctx
+inbox apply --all`, `pctx inbox apply --approved`, and nightly `pctx sync`
+merge **only** `review: approved`. Pending, rejected, and files with no
+`review` field stay in `inbox/`; `--all` prints how many it skipped.
+Applying one file by path still bypasses the gate (explicit human command).
+Auto-approve is off by default (`sync.auto_approve: false`); scan findings
+are never auto-approved.
 
 `pctx inbox import` is the write-back path when the harness has no MCP
 (`propose_update`). It redacts a pasted or exported conversation summary,

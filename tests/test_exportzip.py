@@ -10,7 +10,15 @@ from click.testing import CliRunner
 
 from portable_context.bundle import load_manifest
 from portable_context.cli import main
-from portable_context.exportzip import KIND_CHATGPT, KIND_CLAUDE, import_export_zip
+import pytest
+
+from portable_context.exportzip import (
+    KIND_CHATGPT,
+    KIND_CLAUDE,
+    SPLIT_EXPORT_MSG,
+    ExportError,
+    import_export_zip,
+)
 
 
 def _password_line() -> str:
@@ -161,6 +169,37 @@ def test_scan_findings_skip_listed(jordan: Path, tmp_path: Path) -> None:
     assert "scan" in result.output.lower() or "finding" in result.output.lower()
     slugs = {p.name for p in (jordan / "projects").iterdir() if p.is_dir()}
     assert "synthetic-leak" not in slugs
+
+
+def test_split_claude_export_nested_zips_refused(jordan: Path, tmp_path: Path) -> None:
+    inner = tmp_path / "conversations-000.zip"
+    with zipfile.ZipFile(inner, "w") as zf:
+        zf.writestr("placeholder.txt", "not parsed\n")
+    outer = tmp_path / "claude-split.zip"
+    with zipfile.ZipFile(outer, "w") as zf:
+        zf.write(inner, arcname="conversations-000.zip")
+        zf.writestr("manifest.json", json.dumps({"files": ["conversations-000.zip"]}))
+    before = {p.name for p in (jordan / "projects").iterdir() if p.is_dir()}
+    with pytest.raises(ExportError, match="split data export"):
+        import_export_zip(jordan, outer)
+    after = {p.name for p in (jordan / "projects").iterdir() if p.is_dir()}
+    assert after == before
+    runner = CliRunner()
+    result = runner.invoke(main, ["import", "--from", str(outer), "--path", str(jordan)])
+    assert result.exit_code != 0
+    assert "split" in result.output.lower()
+    assert "conversations.json" in result.output or "Nested-zip" in result.output or "nested" in result.output.lower()
+
+
+def test_split_claude_export_manifest_without_conversations(jordan: Path, tmp_path: Path) -> None:
+    zpath = _zip(
+        tmp_path / "manifest-only.zip",
+        {"manifest.json": json.dumps({"account": "synthetic", "files": ["conversations-000.zip"]})},
+    )
+    with pytest.raises(ExportError, match="split data export") as excinfo:
+        import_export_zip(jordan, zpath)
+    assert "not supported" in str(excinfo.value)
+    assert "conversations.json" in str(excinfo.value)
 
 
 def test_import_idempotent(jordan: Path, tmp_path: Path) -> None:

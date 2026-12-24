@@ -24,6 +24,13 @@ from portable_context.scan import Finding, scan_one_file
 
 KIND_CHATGPT = "chatgpt-export"
 KIND_CLAUDE = "claude-export"
+SPLIT_ZIP_NAME = re.compile(r"^conversations-\d+\.zip$", re.I)
+SPLIT_EXPORT_MSG = (
+    "this looks like a Claude split data export (conversations-*.zip sidecar "
+    "files, or a manifest with no conversations.json). Nested-zip parsing is "
+    "not supported yet. Flatten the export so conversations.json sits at the "
+    "top level of a single zip, then retry."
+)
 
 
 class ExportError(BundleError):
@@ -89,10 +96,25 @@ def _find_named(root: Path, name: str) -> Path | None:
     return matches[0] if matches else None
 
 
+def looks_like_split_export(extracted: Path) -> bool:
+    """True for newer Claude layouts: nested conversations-000.zip or a manifest without conversations.json."""
+    for path in extracted.rglob("*"):
+        if path.is_file() and not path.is_symlink() and SPLIT_ZIP_NAME.match(path.name):
+            return True
+    if _find_named(extracted, "conversations.json") is not None:
+        return False
+    for name in ("manifest.json", "manifest.txt", "export_manifest.json", "index.json"):
+        if _find_named(extracted, name) is not None:
+            return True
+    return False
+
+
 def detect_kind(extracted: Path) -> str:
     conv = _find_named(extracted, "conversations.json")
     projects = _find_named(extracted, "projects.json")
     if conv is None:
+        if looks_like_split_export(extracted):
+            raise ExportError(SPLIT_EXPORT_MSG)
         raise ExportError("not a Claude.ai or ChatGPT data export (no conversations.json)")
     try:
         data = _read_json(conv)

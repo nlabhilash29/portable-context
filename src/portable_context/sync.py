@@ -29,6 +29,7 @@ class SyncResult:
     failed: list[tuple[Path, str]] = field(default_factory=list)
     committed: bool = False
     message: str = ""
+    staged: list[Path] = field(default_factory=list)
 
 
 def is_instance_root(path: Path) -> bool:
@@ -100,36 +101,87 @@ def _git(root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _env_git_identity() -> tuple[str, str] | None:
+    if os.environ.get("GITHUB_ACTIONS", "").strip() == "true":
+        return (
+            "github-actions[bot]",
+            "41898282+github-actions[bot]@users.noreply.github.com",
+        )
+    name = (os.environ.get("GIT_AUTHOR_NAME") or os.environ.get("PCTX_GIT_NAME") or "").strip()
+    email = (os.environ.get("GIT_AUTHOR_EMAIL") or os.environ.get("PCTX_GIT_EMAIL") or "").strip()
+    if name and email:
+        return (name, email)
+    return None
+
+
 def _git_identity_args() -> list[str]:
     """Use an explicit identity in CI so commit does not depend on host config."""
-    if os.environ.get("GITHUB_ACTIONS", "").strip() == "true":
-        return [
-            "-c",
-            "user.name=github-actions[bot]",
-            "-c",
-            "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-        ]
-    name = os.environ.get("GIT_AUTHOR_NAME") or os.environ.get("PCTX_GIT_NAME")
-    email = os.environ.get("GIT_AUTHOR_EMAIL") or os.environ.get("PCTX_GIT_EMAIL")
-    args: list[str] = []
-    if name:
-        args.extend(["-c", f"user.name={name}"])
-    if email:
-        args.extend(["-c", f"user.email={email}"])
-    return args
+    pair = _env_git_identity()
+    if not pair:
+        return []
+    name, email = pair
+    return ["-c", f"user.name={name}", "-c", f"user.email={email}"]
 
 
-def _commit_if_needed(root: Path, message: str) -> bool:
+def git_identity_configured(root: Path) -> bool:
+    """True when a commit can be authored (env, CI, or git user.name + user.email)."""
+    if _env_git_identity():
+        return True
+    name = _git(root, ["config", "--get", "user.name"])
+    email = _git(root, ["config", "--get", "user.email"])
+    return bool((name.stdout or "").strip() and (email.stdout or "").strip())
+
+
+def require_git_identity(root: Path) -> None:
+    if not _git_available(root):
+        return
+    if git_identity_configured(root):
+        return
+    raise SyncError(
+        "git user.name and user.email are unset; refuse to sync. "
+        "Set them on the repo, or set GIT_AUTHOR_NAME and GIT_AUTHOR_EMAIL, "
+        "before applying proposals."
+    )
+
+
+def _rel_for_git(root: Path, path: Path) -> str | None:
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        try:
+            return Path(os.path.relpath(path, root)).as_posix()
+        except ValueError:
+            return None
+
+
+def _commit_paths(root: Path, message: str, paths: list[Path]) -> bool:
+    """Stage only ``paths`` (writes, moves, archives). Never ``git add -A``."""
     if not _git_available(root):
         return False
-    status = _git(root, ["status", "--porcelain"])
-    if status.returncode != 0 or not (status.stdout or "").strip():
+    to_add: list[str] = []
+    seen: set[str] = set()
+    for path in paths:
+        rel = _rel_for_git(root, path)
+        if not rel or rel in seen:
+            continue
+        ignored = _git(root, ["check-ignore", "-q", "--", rel])
+        if ignored.returncode == 0:
+            continue
+        if path.exists():
+            to_add.append(rel)
+            seen.add(rel)
+            continue
+        tracked = _git(root, ["ls-files", "--", rel])
+        if (tracked.stdout or "").strip():
+            to_add.append(rel)
+            seen.add(rel)
+    if not to_add:
         return False
-    add = _git(root, ["add", "-A"])
+    add = _git(root, ["add", "--", *to_add])
     if add.returncode != 0:
         raise SyncError(f"git add failed: {(add.stderr or add.stdout).strip()}")
     ident = _git_identity_args()
-    commit = _git(root, [*ident, "commit", "-m", message])
+    commit = _git(root, [*ident, "commit", "-m", message, "--", *to_add])
     if commit.returncode != 0:
         err = (commit.stderr or commit.stdout or "git commit failed").strip()
         raise SyncError(f"git commit failed: {err}")
@@ -173,9 +225,13 @@ def run_sync(
         result.message = "sync: no approved inbox proposals"
         return result
 
+    if commit:
+        require_git_identity(root)
+
     existing = _existing_concept_texts(root)
     batch_seen: list[tuple[str, str]] = []
     extra = load_extra_patterns(root)
+    touched: list[Path] = []
     for path in approved:
         meta, body = _proposal_text(path)
         findings = scan_proposal_text(path.read_text(encoding="utf-8"), origin=path, extra=extra)
@@ -189,7 +245,7 @@ def run_sync(
             result.skipped_dupes.append(path)
             continue
         try:
-            dest = apply_proposal(root, path)
+            dest = apply_proposal(root, path, touched=touched)
         except (ValueError, SyncError) as exc:
             result.failed.append((path, str(exc)))
             continue
@@ -212,6 +268,7 @@ def run_sync(
     if d:
         message += f" ({d} near-duplicate skipped)"
     result.message = message
+    result.staged = list(touched)
     if commit and n:
-        result.committed = _commit_if_needed(root, message)
+        result.committed = _commit_paths(root, message, touched)
     return result

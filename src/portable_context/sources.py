@@ -112,6 +112,23 @@ def load_entries(instance_root: Path) -> list[SourceEntry]:
     return out
 
 
+def source_still_listed(instance_root: Path, ident: str) -> bool:
+    """Re-read sources.yaml. True only while ``ident`` is still on the allowlist."""
+    return any(e.id == ident for e in load_entries(instance_root))
+
+
+def merge_entry_progress(instance_root: Path, progress: dict[str, SourceEntry]) -> Path:
+    """Persist last_run/seen only for ids still in the file. Never re-add a removed source."""
+    current = load_entries(instance_root)
+    merged: list[SourceEntry] = []
+    for entry in current:
+        if entry.id in progress:
+            merged.append(progress[entry.id])
+        else:
+            merged.append(entry)
+    return save_entries(instance_root, merged)
+
+
 def save_entries(
     instance_root: Path,
     entries: list[SourceEntry],
@@ -516,7 +533,10 @@ def run_sources(
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     auto = auto_approve_enabled(root)
     extra = load_extra_patterns(root)
+    progress: dict[str, SourceEntry] = {}
     for entry in entries:
+        if not source_still_listed(root, entry.id):
+            continue
         allowed = [entry.root_path()]
         try:
             files = iter_session_files(entry.root_path(), allowed)
@@ -524,10 +544,14 @@ def run_sources(
             raise
         new_seen = list(entry.seen)
         for path in files:
+            if not source_still_listed(root, entry.id):
+                break
             token = _file_token(path)
             if token in entry.seen:
                 continue
             raw = read_source_text(path, allowed)
+            if not source_still_listed(root, entry.id):
+                break
             source_findings = scan_proposal_text(raw, origin=path, extra=extra)
             text = session_text(raw)
             items = summarize_session(
@@ -562,9 +586,11 @@ def run_sources(
                 )
                 written.append(dest)
             new_seen.append(token)
-        entry.seen = new_seen[-400:]
-        entry.last_run = now
-    save_entries(root, entries)
+            entry.seen = new_seen[-400:]
+            entry.last_run = now
+            if source_still_listed(root, entry.id):
+                progress[entry.id] = entry
+    merge_entry_progress(root, progress)
     return written
 
 

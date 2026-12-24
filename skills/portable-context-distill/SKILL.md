@@ -42,7 +42,7 @@ Then:
 
 ```bash
 pctx scan --path "$PCTX_HOME/inbox"
-pctx inbox apply --all --path "$PCTX_HOME"
+pctx inbox apply --all --path "$PCTX_HOME"   # only review: approved
 ```
 
 ## Guardrails

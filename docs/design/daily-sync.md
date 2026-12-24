@@ -50,7 +50,9 @@ Permissions: `contents: write` only.
   Never moves content across projects.
 - Commits with `pctx sync: apply N approved inbox proposal(s)`.
 
-`pctx inbox apply --approved` is the same apply filter without the git commit.
+`pctx inbox apply --all` and `pctx inbox apply --approved` use the same
+filter without the git commit, and `--all` prints how many pending or
+unreviewed proposals it skipped. A specific file path still applies.
 
 ## 3. Local chat-log sources
 
@@ -167,7 +169,11 @@ or the in-app export). Community-observed JSON:
 **Uncertain:** whether `projects.json` is always present vs
 `projects/<uuid>.json`; `chat_messages` vs `messages`; whether
 `project_uuid` is on every conversation; extra files (`users.json`,
-attachments).
+attachments). Newer Claude exports can be a **split** layout: a manifest
+plus `conversations-000.zip`, `conversations-001.zip`, … Nested-zip parsing
+is **not supported**. `pctx import` detects that shape and fails with a
+message telling you to flatten to a single zip that contains
+`conversations.json`.
 
 ## Inbox review
 
@@ -178,5 +184,6 @@ pctx inbox apply --approved
 pctx sync
 ```
 
-Missing `review` is **not** approved. Human `pctx inbox apply FILE` still
-applies a specific file.
+Missing `review` is **not** approved. `pctx inbox apply --all` skips those
+and prints a count. Human `pctx inbox apply FILE` still applies a specific
+file.

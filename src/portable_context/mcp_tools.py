@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from portable_context.bundle import (
+    BundleError,
     OwnerKind,
     is_denied_slug,
     is_exportable,
@@ -19,6 +20,7 @@ from portable_context.bundle import (
     project_slug_for,
     refuse_symlinks,
     render_bundle_markdown,
+    require_listable_project,
     restriction_of,
     safe_read_bundle_file,
     visible_attach,
@@ -320,8 +322,17 @@ def propose_update(
 ) -> Path:
     """Write a schema-valid inbox proposal. Secrets/PII are redacted at write. Never applies."""
     root = _instance_root(instance_root)
-    if project and is_denied_slug(root, project):
-        raise PermissionError(f"project {project!r} is denied")
+    if project:
+        if is_denied_slug(root, project):
+            raise PermissionError(f"project {project!r} is denied")
+        try:
+            require_listable_project(root, project)
+        except BundleError as exc:
+            visible = list_project_slugs(root)
+            listing = ", ".join(visible) if visible else "(none)"
+            raise FileNotFoundError(
+                f"unknown project {project!r}; valid slugs: {listing}"
+            ) from exc
     meta = {
         "action": "add",
         "harness": harness or "mcp",

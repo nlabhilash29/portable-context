@@ -17,14 +17,17 @@ from portable_context.sources import (
     assert_path_allowed,
     auto_approve_enabled,
     detect_candidates,
+    load_entries,
     read_source_text,
     remove_source,
     run_sources,
 )
+import portable_context.sources as sources_mod
 
 
 UNTICKED = "UNTICKED_CANARY_TOKEN_NEVER_READ"
 AFTER_REMOVE = "AFTER_REMOVE_CANARY_TOKEN_NEVER_READ"
+MID_RUN_SECOND = "MID_RUN_SECOND_FILE_SHOULD_NOT_BE_READ"
 
 
 def _password_line() -> str:
@@ -112,6 +115,39 @@ def test_removal_stops_reads(jordan: Path, tmp_path: Path) -> None:
     assert second == []
     inbox_text = "\n".join(p.read_text(encoding="utf-8") for p in (jordan / "inbox").glob("*.md"))
     assert AFTER_REMOVE not in inbox_text
+
+
+def test_remove_during_run_does_not_readd(
+    jordan: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sessions"
+    root.mkdir()
+    (root / "a.jsonl").write_text(
+        _session_jsonl("We decided the first mid-run file is durable."),
+        encoding="utf-8",
+    )
+    (root / "b.jsonl").write_text(
+        _session_jsonl(f"We decided {MID_RUN_SECOND} must not be ingested."),
+        encoding="utf-8",
+    )
+    add_source(jordan, tool="codex", root=root, project="atlas", ident="mid-run")
+    original = sources_mod.read_source_text
+    calls = {"n": 0}
+
+    def wrapping(path: Path, allowed):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            remove_source(jordan, "mid-run")
+        return original(path, allowed)
+
+    monkeypatch.setattr(sources_mod, "read_source_text", wrapping)
+    run_sources(jordan)
+    assert "mid-run" not in {e.id for e in load_entries(jordan)}
+    yaml_text = (jordan / "sources.yaml").read_text(encoding="utf-8") if (jordan / "sources.yaml").is_file() else ""
+    assert "mid-run" not in yaml_text
+    inbox_text = "\n".join(p.read_text(encoding="utf-8") for p in (jordan / "inbox").glob("*.md"))
+    assert MID_RUN_SECOND not in inbox_text
+    assert calls["n"] == 1
 
 
 def test_sources_run_pending_not_auto_approved(jordan: Path, tmp_path: Path) -> None:
