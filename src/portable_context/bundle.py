@@ -307,6 +307,53 @@ def invalid_slug_warning(name: str) -> str:
     )
 
 
+def loose_project_file_warning(name: str) -> str:
+    return (
+        f"warning: skipping loose file under projects/ {name!r}; "
+        "only _index.md is allowed at that level "
+        "(never listed, rendered, served, attached, or exported)"
+    )
+
+
+def loose_project_files(root: Path) -> list[Path]:
+    """Regular files directly under ``projects/`` other than ``_index.md``."""
+    projects = projects_dir(Path(root).expanduser())
+    if projects is None:
+        return []
+    out: list[Path] = []
+    for child in sorted(projects.iterdir()):
+        if child.is_symlink() or not child.is_file():
+            continue
+        if child.name == "_index.md":
+            continue
+        out.append(child)
+    return out
+
+
+def is_loose_project_file(root: Path, path: Path) -> bool:
+    try:
+        rel = Path(path).resolve().relative_to(Path(root).expanduser().resolve())
+    except ValueError:
+        return False
+    return (
+        len(rel.parts) == 2
+        and rel.parts[0] == "projects"
+        and rel.parts[1] != "_index.md"
+        and Path(path).resolve().is_file()
+    )
+
+
+def owning_project_slug(
+    root: Path, path: Path, meta: dict[str, Any] | None = None
+) -> str | None:
+    """Path bundle, else the concept's ``project:`` tag (outside ``projects/``)."""
+    slug = project_slug_for(root, path)
+    if slug:
+        return slug
+    tagged = str((meta or {}).get("project") or "").strip()
+    return tagged or None
+
+
 def invalid_project_folders(root: Path) -> list[Path]:
     """Dirs under ``projects/`` whose names fail the slug grammar.
 
@@ -511,7 +558,7 @@ def _read_ignore_patterns(path: Path) -> list[str]:
 
 
 def _git_match(pattern: str, rel: str) -> bool:
-    rel = rel.replace("\\", "/").lstrip("./")
+    rel = rel.replace("\\", "/").removeprefix("./")
     anchored = pattern.startswith("/")
     dir_only = pattern.endswith("/")
     pat = pattern.lstrip("/").rstrip("/")

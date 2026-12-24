@@ -68,15 +68,18 @@ def compile_core(instance: Instance) -> str:
         bundle_omitted_from_export,
         filter_index_line,
         hidden_core_tokens,
+        is_loose_project_file,
         is_path_ignored,
         is_valid_folder_slug,
-        project_slug_for,
+        owning_project_slug,
     )
 
     active = [c for c in instance.concepts if _active(c)]
     visible: list[Concept] = []
     for concept in active:
-        slug = project_slug_for(instance.root, concept.path)
+        if is_loose_project_file(instance.root, concept.path):
+            continue
+        slug = owning_project_slug(instance.root, concept.path, concept.meta)
         if slug and not is_valid_folder_slug(slug):
             continue
         if slug and bundle_omitted_from_export(instance.root, slug):
@@ -273,6 +276,8 @@ def compile_instance(root: Path) -> dict[str, Path]:
     from portable_context.bundle import (
         invalid_project_folders,
         invalid_slug_warning,
+        loose_project_file_warning,
+        loose_project_files,
         refuse_symlinks,
     )
 
@@ -281,6 +286,8 @@ def compile_instance(root: Path) -> dict[str, Path]:
     root = root.resolve()
     for folder in invalid_project_folders(root):
         print(invalid_slug_warning(folder.name), file=sys.stderr)
+    for loose in loose_project_files(root):
+        print(loose_project_file_warning(loose.name), file=sys.stderr)
     instance = load_instance(root)
     errors = validate_instance(instance)
     if errors:

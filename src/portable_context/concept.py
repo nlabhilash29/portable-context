@@ -162,11 +162,14 @@ def is_inside(path: Path, root: Path) -> bool:
 def load_concepts(root: Path) -> list[Concept]:
     root = Path(root).expanduser().resolve()
     from portable_context.bundle import (
+        bundle_is_ignored,
         bundle_is_safe,
         has_symlink_ancestor,
         is_denied_slug,
+        is_loose_project_file,
         is_path_ignored,
         is_valid_folder_slug,
+        owning_project_slug,
         project_slug_for,
     )
 
@@ -195,6 +198,8 @@ def load_concepts(root: Path) -> list[Concept]:
                 file=sys.stderr,
             )
             continue
+        if is_loose_project_file(root, resolved):
+            continue
         if is_path_ignored(root, resolved):
             continue
         slug = project_slug_for(root, resolved)
@@ -205,8 +210,18 @@ def load_concepts(root: Path) -> list[Concept]:
         if slug and not bundle_is_safe(root, slug):
             continue
         concept = parse_concept(path, strict=True)
-        if concept:
-            concepts.append(concept)
+        if not concept:
+            continue
+        slug = owning_project_slug(root, resolved, concept.meta)
+        if slug and not is_valid_folder_slug(slug):
+            continue
+        if slug and is_denied_slug(root, slug):
+            continue
+        if slug and bundle_is_ignored(root, slug):
+            continue
+        if slug and not bundle_is_safe(root, slug):
+            continue
+        concepts.append(concept)
     return concepts
 
 
@@ -254,10 +269,15 @@ def destination_for(meta: dict[str, Any], instance_root: Path) -> Path:
     folder = TYPE_DIR.get(type_name, "profile")
     ident = str(meta.get("id") or meta.get("title") or "untitled")
     slug = _safe_id_segment(ident)
-    project = _safe_id_segment(str(meta.get("project") or "").strip()) if meta.get("project") else ""
+    raw_project = str(meta.get("project") or "").strip()
     if type_name == "project":
-        folder_slug = project or slug
+        folder_slug = _safe_id_segment(raw_project) if raw_project else slug
         return instance_root / folder / folder_slug / "context.md"
-    if project and type_name == "decision":
-        return instance_root / "projects" / project / "decisions" / f"{slug}.md"
+    if raw_project:
+        from portable_context.bundle import _require_folder_slug
+
+        bundle = _require_folder_slug(raw_project)
+        if type_name == "decision":
+            return instance_root / "projects" / bundle / "decisions" / f"{slug}.md"
+        return instance_root / "projects" / bundle / "knowledge" / f"{slug}.md"
     return instance_root / folder / f"{slug}.md"

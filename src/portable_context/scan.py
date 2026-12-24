@@ -2234,6 +2234,8 @@ def scan_tree(root: Path, *, public: bool = False) -> list[Finding]:
     from portable_context.bundle import (
         invalid_project_folders,
         invalid_slug_warning,
+        loose_project_file_warning,
+        loose_project_files,
         refuse_symlinks,
     )
 
@@ -2247,6 +2249,14 @@ def scan_tree(root: Path, *, public: bool = False) -> list[Finding]:
                 path=folder,
                 rule="invalid_slug",
                 message=invalid_slug_warning(folder.name),
+            )
+        )
+    for loose in loose_project_files(root):
+        findings.append(
+            Finding(
+                path=loose,
+                rule="loose_project",
+                message=loose_project_file_warning(loose.name),
             )
         )
     denylist = load_denylist() if public else []
