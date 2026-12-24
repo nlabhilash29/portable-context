@@ -2231,11 +2231,24 @@ def _is_blocked_binary(path: Path) -> bool:
 
 def scan_tree(root: Path, *, public: bool = False) -> list[Finding]:
     root = Path(root).expanduser()
-    from portable_context.bundle import refuse_symlinks
+    from portable_context.bundle import (
+        invalid_project_folders,
+        invalid_slug_warning,
+        refuse_symlinks,
+    )
 
     refuse_symlinks(root)
     root = root.resolve()
     findings: list[Finding] = []
+
+    for folder in invalid_project_folders(root):
+        findings.append(
+            Finding(
+                path=folder,
+                rule="invalid_slug",
+                message=invalid_slug_warning(folder.name),
+            )
+        )
     denylist = load_denylist() if public else []
     extra = load_extra_patterns(root)
     allow_bin = load_binary_allow(root)

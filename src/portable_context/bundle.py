@@ -36,6 +36,8 @@ WORKDIR_HARNESSES = ("cursor", "claude-code", "codex", "gemini")
 NATIVE_HARNESSES = ("claude-project", "chatgpt-project", "grok", "grok-bot")
 PULL_HARNESSES = WORKDIR_HARNESSES + NATIVE_HARNESSES
 PCTX_DEST_HEADER = "# Portable Context — "
+SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
+SLUG_RE = re.compile(SLUG_PATTERN)
 
 RESERVED_PROJECT_NAMES = {"_index.md", "index.md"}
 
@@ -283,17 +285,47 @@ def project_slug_for(root: Path, path: Path) -> str | None:
     return None
 
 
+def is_valid_folder_slug(slug: str) -> bool:
+    """True when ``slug`` matches the dest-header-safe folder grammar."""
+    return bool(SLUG_RE.fullmatch(str(slug or "")))
+
+
+def invalid_slug_warning(name: str) -> str:
+    return (
+        f"warning: skipping invalid project folder {name!r}; "
+        f"slugs must match {SLUG_PATTERN} "
+        "(never listed, rendered, served, attached, or exported)"
+    )
+
+
+def invalid_project_folders(root: Path) -> list[Path]:
+    """Bundle dirs whose names are not valid slugs (skipped everywhere else)."""
+    projects = projects_dir(Path(root).expanduser())
+    if projects is None:
+        return []
+    bad: list[Path] = []
+    for child in sorted(projects.iterdir()):
+        if child.is_symlink() or not child.is_dir() or child.name.startswith("."):
+            continue
+        if child.name.startswith("_") or child.name in RESERVED_PROJECT_NAMES:
+            continue
+        ctx = child / "context.md"
+        man = child / "manifest.yaml"
+        if not ctx.is_file() and not man.is_file():
+            continue
+        if not is_valid_folder_slug(child.name):
+            bad.append(child)
+    return bad
+
+
 def _require_folder_slug(slug: str) -> str:
     """A bundle's identity is its directory name: one path component, never a path."""
     text = str(slug or "")
-    if not text or text.strip() != text:
-        raise BundleError(f"invalid project slug {slug!r}")
-    if text.startswith(("_", ".")) or text in RESERVED_PROJECT_NAMES:
-        raise BundleError(f"invalid project slug {slug!r}")
-    if "/" in text or "\\" in text or text in {".", ".."}:
-        raise BundleError(f"invalid project slug {slug!r}")
-    path = Path(text)
-    if path.is_absolute() or path.anchor or ".." in path.parts or len(path.parts) != 1:
+    if not is_valid_folder_slug(text):
+        raise BundleError(
+            f"invalid project slug {slug!r}; must match {SLUG_PATTERN}"
+        )
+    if text in RESERVED_PROJECT_NAMES:
         raise BundleError(f"invalid project slug {slug!r}")
     return text
 
@@ -332,9 +364,7 @@ def bundle_is_safe(root: Path, slug: str) -> bool:
     projects = projects_dir(root)
     if projects is None:
         return False
-    if not slug or slug.startswith(("_", ".")) or slug in RESERVED_PROJECT_NAMES:
-        return False
-    if "/" in slug or "\\" in slug or slug in {".", ".."}:
+    if not is_valid_folder_slug(slug) or slug in RESERVED_PROJECT_NAMES:
         return False
     bdir = projects / slug
     if bdir.is_symlink() or not bdir.is_dir():
@@ -381,6 +411,8 @@ def list_project_slugs(
     slugs: list[str] = []
     for child in sorted(projects.iterdir()):
         if child.is_symlink() or not child.is_dir() or child.name.startswith(("_", ".")):
+            continue
+        if not is_valid_folder_slug(child.name):
             continue
         if not bundle_is_safe(root, child.name):
             continue
@@ -521,7 +553,7 @@ def is_path_ignored(root: Path, path: Path) -> bool:
     if _ignored_by(_read_ignore_patterns(root / ".pctxignore"), rel):
         return True
     slug = project_slug_for(root, resolved)
-    if not slug:
+    if not slug or not is_valid_folder_slug(slug):
         return False
     bundle = bundle_dir(root, slug)
     try:
@@ -554,11 +586,15 @@ def iter_real_files(folder: Path) -> list[Path]:
 
 def bundle_is_ignored(root: Path, slug: str) -> bool:
     """True when instance ``.pctxignore`` hides the whole bundle directory."""
+    if not is_valid_folder_slug(slug) or slug in RESERVED_PROJECT_NAMES:
+        return True
     return is_path_ignored(root, bundle_dir(root, slug))
 
 
 def bundle_omitted_from_export(root: Path, slug: str) -> bool:
     """True when dest/upload must not include this slug (fail closed)."""
+    if not is_valid_folder_slug(slug):
+        return True
     if is_denied_slug(root, slug) or bundle_is_ignored(root, slug):
         return True
     try:
@@ -572,7 +608,7 @@ def visible_attach(root: Path, slugs: list[str]) -> list[str]:
     return [
         s
         for s in slugs
-        if not is_denied_slug(root, s) and not bundle_is_ignored(root, s) and bundle_is_safe(root, s)
+        if bundle_is_safe(root, s) and not is_denied_slug(root, s) and not bundle_is_ignored(root, s)
     ]
 
 
@@ -1012,6 +1048,7 @@ def validate_pull(
     _validate_pull_harnesses(names)
     known = set(list_project_slugs(root, include_denied=True))
     for slug in slugs:
+        _require_folder_slug(slug)
         if not bundle_is_safe(root, slug):
             raise BundleError(f"unreadable project bundle {slug!r}")
         if slug not in known and not is_denied_slug(root, slug) and not bundle_is_ignored(root, slug):
@@ -1329,11 +1366,13 @@ def pull_projects(
 
 
 def slugify_folder(name: str) -> str:
-    from portable_context.concept import _safe_id_segment
-
-    slug = _safe_id_segment(name.lower().replace(" ", "-"))
-    slug = re.sub(r"^[^a-z]+", "", slug)
-    return slug or "project"
+    """Map a folder or flag into the dest-header-safe slug grammar."""
+    slug = re.sub(r"[^a-z0-9_-]+", "-", str(name).strip().lower())
+    slug = re.sub(r"[-_]{2,}", "-", slug).strip("-_")
+    slug = re.sub(r"^[^a-z0-9]+", "", slug)[:64].strip("-_")
+    if not is_valid_folder_slug(slug):
+        slug = (slug or "project")[:64]
+    return slug if is_valid_folder_slug(slug) else "project"
 
 
 def detect_context_file(folder: Path) -> Path | None:
@@ -1355,13 +1394,15 @@ def parse_import_map(values: list[str], base: Path) -> dict[str, Path]:
             if not isinstance(data, dict):
                 raise BundleError(f"{candidate}: --map file must be a slug: path mapping")
             for slug, path in data.items():
-                mapping[slugify_folder(str(slug))] = (base / str(path)).resolve() if not Path(str(path)).is_absolute() else Path(str(path)).resolve()
+                key = _require_folder_slug(str(slug).strip())
+                mapping[key] = (base / str(path)).resolve() if not Path(str(path)).is_absolute() else Path(str(path)).resolve()
             continue
         if "=" not in raw:
             raise BundleError(f"invalid --map {raw!r}; use slug=path or a YAML file")
         slug, _, path_s = raw.partition("=")
+        key = _require_folder_slug(slug.strip())
         path = Path(path_s).expanduser()
-        mapping[slugify_folder(slug)] = path.resolve() if path.is_absolute() else (base / path).resolve()
+        mapping[key] = path.resolve() if path.is_absolute() else (base / path).resolve()
     return mapping
 
 
@@ -1767,6 +1808,8 @@ def link_projects(root: Path, source_slug: str, into_slug: str) -> Manifest:
     root = Path(root).expanduser()
     refuse_symlinks(root)
     root = root.resolve()
+    _require_folder_slug(source_slug)
+    _require_folder_slug(into_slug)
     if is_denied_slug(root, source_slug) or is_denied_slug(root, into_slug):
         raise BundleError("refusing to link a denied project")
     slugs = list_project_slugs(root, include_denied=True)

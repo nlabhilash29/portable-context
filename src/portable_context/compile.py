@@ -265,11 +265,19 @@ def core_markdown(root: Path) -> str:
 
 
 def compile_instance(root: Path) -> dict[str, Path]:
-    from portable_context.bundle import refuse_symlinks
+    import sys
+
+    from portable_context.bundle import (
+        invalid_project_folders,
+        invalid_slug_warning,
+        refuse_symlinks,
+    )
 
     root = Path(root).expanduser()
     refuse_symlinks(root)
     root = root.resolve()
+    for folder in invalid_project_folders(root):
+        print(invalid_slug_warning(folder.name), file=sys.stderr)
     instance = load_instance(root)
     errors = validate_instance(instance)
     if errors:
