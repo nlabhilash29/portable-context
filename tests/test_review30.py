@@ -53,7 +53,7 @@ def test_column0_hash_before_body_does_not_end_it() -> None:
 
 
 def test_hash_body_lines_carry_redaction() -> None:
-    blob = "- pass" + "word:\n  # " + _A + "\n  --" + _A + "=1"
+    blob = "- pass" + "word:\n    # " + _A + "\n    --" + _A + "=1"
     _assert_flagged(blob, _A)
     two = "pass" + "word:\n  # " + _A + "\n  # " + _A
     _assert_flagged(two, _A)

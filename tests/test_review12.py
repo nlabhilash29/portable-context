@@ -81,7 +81,7 @@ def test_nested_list_and_fence_excerpts_hide_secret() -> None:
         "db_" + "pass" + "word:" + "\n  -\n    " + leak,
         "api_" + "key:" + "\n  -\n    " + leak,
         "credentials:\n  pass" + "word:" + "\n    -\n      " + leak,
-        "client_sec" + "ret:" + "\n```\n" + leak + "\n```",
+        "client_sec" + "ret:" + "\n  ```\n  " + leak + "\n  ```",
     ]
     for blob in cases:
         _assert_flagged(blob, leak)

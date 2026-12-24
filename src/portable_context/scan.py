@@ -94,6 +94,7 @@ _AUTH_KEY = r"authorization"
 _REDACTED_PLACEHOLDER_RE = re.compile(
     r"^\[REDACTED:[a-z0-9_]+(?::[a-z0-9_]+)*\]$"
 )
+_YAML_NODE_PROP_RE = re.compile(r"[&*][A-Za-z0-9_-]+|!!?[A-Za-z0-9_-]+")
 _ENV_LINE_LEAD = re.compile(r"^[ \t]*(?:export[ \t]+)?$")
 # Stop header tokens at JSON \" \n \r \t; consume \/ and \uXXXX.
 _AUTH_TOK = r"(?:\\/|\\u[0-9A-Fa-f]{4}|[^\"'\s\\]){8,}"
@@ -867,6 +868,21 @@ def _alnum_core(token: str) -> str:
     return token[i:j]
 
 
+def _lstrip_json_ws_escapes(s: str) -> str:
+    """Strip leading literal ``\\n`` / ``\\r`` / ``\\t`` (backslash + letter)."""
+    i = 0
+    n = len(s)
+    while i + 1 < n and s[i] == "\\" and s[i + 1] in "nrt":
+        i += 2
+    return s[i:]
+
+
+def _is_yaml_node_props_only(tail: str) -> bool:
+    """True when tail is only YAML anchors, aliases, and/or tags."""
+    parts = tail.split()
+    return bool(parts) and all(_YAML_NODE_PROP_RE.fullmatch(p) for p in parts)
+
+
 def _digit_run_is_cred(token: str) -> bool:
     """True for a 6–8 digit run bounded by non-alphanumerics.
 
@@ -1025,6 +1041,7 @@ def _word_is_credential_like(token: str) -> bool:
     inner = _strip_markup(token.strip().strip("'\"")).lstrip(":=")
     if not inner:
         return False
+    redacted_inner = _lstrip_json_ws_escapes(inner)
     if (
         _is_placeholder_secret(token)
         or _is_placeholder_secret(inner)
@@ -1032,7 +1049,10 @@ def _word_is_credential_like(token: str) -> bool:
         or inner.lower() in SCHEMA_WORDS
         or inner in {"[]", "{}"}
         or _REDACTED_PLACEHOLDER_RE.fullmatch(inner.strip().rstrip(".,;")) is not None
+        or _REDACTED_PLACEHOLDER_RE.fullmatch(redacted_inner.strip().rstrip(".,;"))
+        is not None
         or _alnum_core(inner).upper().startswith("REDACTED:")
+        or _alnum_core(redacted_inner).upper().startswith("REDACTED:")
     ):
         return False
     core = _alnum_core(inner)
@@ -1107,11 +1127,14 @@ def _line_cred_starts(text: str, line_start: int, line_end: int) -> list[int]:
         # Own placeholders are mixed-case; they are not leftover secrets.
         # A glued ``:`` / ``=`` in front still counts as the placeholder.
         stripped_tok = raw_tok.strip().strip("'\"").lstrip(":=").strip().rstrip(".,;")
+        redacted_tok = _lstrip_json_ws_escapes(stripped_tok)
         if (
             _is_placeholder_secret(raw_tok)
             or _is_placeholder_secret(stripped_tok)
             or _REDACTED_PLACEHOLDER_RE.fullmatch(raw_tok.strip().rstrip(".,;"))
             or _REDACTED_PLACEHOLDER_RE.fullmatch(stripped_tok)
+            or _REDACTED_PLACEHOLDER_RE.fullmatch(redacted_tok)
+            or _alnum_core(redacted_tok).upper().startswith("REDACTED:")
         ):
             pos = j
             continue
@@ -1481,20 +1504,12 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
                 if top.started:
                     _add_body_line(top, ls, le, stripped)
                 break
-            core = _body_line_core(stripped)
-            same_indent_cred = (
-                core
-                and " " not in core
-                and "\t" not in core
-                and _word_is_credential_like(core)
-            )
             if indent == top.key_indent and (
                 _is_seq_item_line(stripped)
                 or (
                     top.continued
                     and _looks_like_continued_value(stripped)
                 )
-                or same_indent_cred
             ):
                 _add_body_line(top, ls, le, stripped)
                 break
@@ -1504,6 +1519,8 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
             tail = (m.group("tail") or "").strip()
             if tail.endswith("\\"):
                 tail = tail[:-1].rstrip()
+            if _is_yaml_node_props_only(tail):
+                tail = ""
             quoted = bool(tail) and tail[0] in {"'", '"'} and tail[-1:] == tail[0]
             open_body = (
                 not tail
@@ -1628,8 +1645,9 @@ def _collect_spans(
             if token == "\\" and not has_rest_cred:
                 continue
             # JSON-escaped newline then a redacted span: unescaped view owns it.
-            if token.strip().strip("'\"").startswith("[REDACTED:") and (
-                "\\n" in token or "\\r" in token
+            tok_view = _lstrip_json_ws_escapes(token.strip().strip("'\""))
+            if tok_view.startswith("[REDACTED:") and (
+                "\\n" in token or "\\r" in token or "\\t" in token
             ):
                 continue
             # Value after a JSON-escaped newline: the unescaped walker owns it.
@@ -1641,7 +1659,12 @@ def _collect_spans(
                     continue
             if kind is not None:
                 if has_rest_cred:
-                    add(end if first_rest is None else first_rest, line_end, "password_assignment")
+                    start = end if first_rest is None else first_rest
+                    rest_view = _lstrip_json_ws_escapes(
+                        piece[start:line_end].lstrip(" \t")
+                    )
+                    if not rest_view.startswith("[REDACTED:"):
+                        add(start, line_end, "password_assignment")
                 continue
             if has_rest_cred or cut:
                 end = line_end

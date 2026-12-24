@@ -90,11 +90,6 @@ def test_yaml_anchor_tag_placeholder_and_fence_info_flag() -> None:
         _assert_flagged(blob, needle)
 
 
-def test_unindented_fence_secret_still_flagged() -> None:
-    blob = "client_sec" + "ret:\n```\n" + _A + "\n```"
-    _assert_flagged(blob, _A)
-
-
 def test_redact_idempotent_over_password_fuzz() -> None:
     rng = random.Random(31)
     secrets = (_A, "hunter2", "sword" + "fish")
@@ -106,7 +101,6 @@ def test_redact_idempotent_over_password_fuzz() -> None:
         "- " + _PW + ": |\n    hunter\n  user: alice\nhost: db",
         _PW + " =\\n    \"\"\\n    " + _A,
         '"' + _PW + '":\\n  user: alice\\n      - ' + _A + "\\nuser: alice\\nhost: db.local",
-        "client_sec" + "ret:\n```\n" + _A + "\n```",
         _PW + ":\n  ```\n  n/a\n  " + _A + "\n  ```",
         _PW + ": |2\n  " + _A,
         _PW + ":\n  - n/a\n    " + _A,

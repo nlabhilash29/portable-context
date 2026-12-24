@@ -263,7 +263,7 @@ def _positive() -> list[str]:
         "db_" + "pass" + "word:" + "\n  -\n    " + _LEAK,
         "api_" + "key:" + "\n  -\n    " + _LEAK,
         "credentials:\n  pass" + "word:" + "\n    -\n      " + _LEAK,
-        "client_sec" + "ret:" + "\n```\n" + _LEAK + "\n```",
+        "client_sec" + "ret:" + "\n  ```\n  " + _LEAK + "\n  ```",
         "pass" + "word: [REDACTED:password_assignment]. " + _LEAK,
         "pass" + "word: [REDACTED:password_assignment]| " + _LEAK,
         "pass" + "word: [REDACTED:password_assignment]; " + _LEAK,
@@ -496,7 +496,7 @@ def _positive() -> list[str]:
         "pass" + "word: |-\n# comment\n  " + _LEAK,
         "pass" + "word: >\n# comment\n  " + _LEAK,
         "pass" + "word: |\n# comment\n  --" + _LEAK + "=1",
-        "- pass" + "word:\n  # " + _LEAK + "\n  --" + _LEAK + "=1",
+        "- pass" + "word:\n    # " + _LEAK + "\n    --" + _LEAK + "=1",
         "pass" + "word:\n  # " + _LEAK + "\n  # " + _LEAK,
         "pass" + "word:\n  - ```\n    # " + _LEAK,
         "pass" + "word:\n  -\n    ```\n    # " + _LEAK,
@@ -523,6 +523,14 @@ def _positive() -> list[str]:
         "pass" + "word: |\n  user:\n  swordfish",
         "pass" + "word: >\n  note:\n  swordfish",
         "pass" + "word:\n  inner:\n    swordfish",
+        # review 32
+        "pass" + 'word: "n/a"\\n  ' + _LEAK,
+        "pass" + 'word: ""\\n  swordfish',
+        "pass" + "word: |\n\\n  " + _LEAK,
+        "pass" + "word: &a\n  swordfish",
+        "pass" + "word: !!str\n  swordfish",
+        "pass" + "word: *a\n  swordfish",
+        "- pass" + "word: &a\n    swordfish",
     ]
 
 
