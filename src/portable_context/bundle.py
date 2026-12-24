@@ -483,11 +483,6 @@ def scan_dest_tree(dest: Path) -> DestTreeScan:
     return result
 
 
-def find_git_under_dest(dest: Path) -> Path | None:
-    """First git repo at or under existing ``dest``. Does not follow symlinks."""
-    return scan_dest_tree(dest).git_at
-
-
 def refuse_unusable_dest(dest: Path) -> None:
     """Refuse a dest that is a file, or whose existing parent is a file."""
     resolved = _resolve_nonstrict(dest)
@@ -521,15 +516,6 @@ def refuse_unusable_dest(dest: Path) -> None:
         if current.parent == current:
             break
         current = current.parent
-
-
-def refuse_git_under_dest(dest: Path) -> None:
-    nested = find_git_under_dest(dest)
-    if nested is not None:
-        raise BundleError(
-            "--allow-private refuses dest that contains a git repo "
-            f"({nested}); choose a local directory outside git"
-        )
 
 
 def refuse_private_dest_tree(dest: Path) -> DestTreeScan:
@@ -619,13 +605,21 @@ def refuse_private_gitignore(dest: Path) -> None:
             "--allow-private refuses dest .gitignore that is not a regular file: "
             f"{path}"
         )
+    try:
+        path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise BundleError(
+            f"--allow-private dest .gitignore is not valid UTF-8: {path}"
+        ) from exc
+    except OSError as exc:
+        raise BundleError(
+            f"--allow-private cannot read dest .gitignore: {path}"
+        ) from exc
 
 
-def refuse_private_dest(root: Path, dest: Path, *, dest_text: str | None = None) -> None:
+def refuse_private_dest(root: Path, dest: Path) -> None:
     """Fail closed: ``--allow-private`` dest must be local, outside git, outside the instance."""
     refuse_git_env()
-    if dest_text is not None:
-        refuse_nonlocal_dest_string(dest_text)
     dest_raw = Path(dest).expanduser()
     _require_local_dest(dest_raw)
     refuse_unusable_dest(dest_raw)
@@ -1430,7 +1424,10 @@ def render_bundle_markdown(
         parts.extend(["", note, ""])
     text = "\n".join(parts).rstrip() + "\n"
     if mark_private:
-        text = mark_private_text(text)
+        reserved = len((PCTX_PRIVATE_HEADER + "\n").encode("utf-8"))
+        body_cap = cap - reserved if cap > reserved else 0
+        text = mark_private_text(_fit_bytes(text, body_cap) if body_cap else "")
+        return text
     return _fit_bytes(text, cap)
 
 
@@ -1492,8 +1489,17 @@ def _plan_files_folder(
         remaining = cap - used
         if remaining <= 0:
             return
-        payload = mark_private_text(text) if mark_private else text
-        fitted = _fit_bytes(payload, remaining, pointer=f"projects/{slug}/{rel}")
+        if mark_private:
+            reserved = len((PCTX_PRIVATE_HEADER + "\n").encode("utf-8"))
+            body_cap = remaining - reserved if remaining > reserved else 0
+            fitted_body = (
+                _fit_bytes(text, body_cap, pointer=f"projects/{slug}/{rel}")
+                if body_cap
+                else ""
+            )
+            fitted = mark_private_text(fitted_body)
+        else:
+            fitted = _fit_bytes(text, remaining, pointer=f"projects/{slug}/{rel}")
         planned.append((f"{dest_prefix}/{rel}", fitted))
         used += len(fitted.encode("utf-8"))
 
@@ -1626,9 +1632,16 @@ def _plan_dest_outputs(
             for s in slugs
         )
         combined = render_bundle_markdown(
-            root, slugs, allow_instance_only=False, mark_private=mark_private
+            root, slugs, allow_instance_only=False, mark_private=False
         )
-        agents = _fit_bytes(combined, agents_cap, pointer="projects/")
+        if mark_private:
+            reserved = len((PCTX_PRIVATE_HEADER + "\n").encode("utf-8"))
+            body_cap = agents_cap - reserved if agents_cap > reserved else 0
+            agents = mark_private_text(
+                _fit_bytes(combined, body_cap, pointer="projects/") if body_cap else ""
+            )
+        else:
+            agents = _fit_bytes(combined, agents_cap, pointer="projects/")
         want_agents = any(h in workdir for h in ("cursor", "codex"))
         want_claude = any(h in workdir for h in ("claude-code", "cursor"))
         want_gemini = "gemini" in workdir

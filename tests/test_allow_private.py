@@ -816,3 +816,68 @@ def test_allow_private_warns_when_gitignore_does_not_ignore_all(
     assert ok.exit_code == 0, ok_blob
     assert (dest_ok / ".gitignore").read_text(encoding="utf-8") == "/*\n"
     assert "may not ignore" not in ok_blob.lower()
+
+
+def test_allow_private_keeps_header_under_tiny_knowledge_budget(
+    jordan: Path, tmp_path: Path
+) -> None:
+    _write_project(
+        jordan,
+        "private-lab",
+        privacy="instance_only",
+        body="PrivateLabMarker " + ("context-bytes " * 40),
+    )
+    man = jordan / "projects" / "private-lab" / "manifest.yaml"
+    data = yaml.safe_load(man.read_text(encoding="utf-8"))
+    data["budgets"] = {"knowledge_max_bytes": 120}
+    man.write_text(yaml.safe_dump(data), encoding="utf-8")
+    dest = tmp_path / "tiny-budget"
+    pull_projects(
+        jordan,
+        ["private-lab"],
+        dest,
+        allow_private=True,
+        harnesses=["claude-project"],
+    )
+    copied = dest / "claude-project" / "private-lab" / "files" / "context.md"
+    assert copied.is_file()
+    text = copied.read_text(encoding="utf-8")
+    assert PCTX_PRIVATE_HEADER in text
+
+
+def test_allow_private_refuses_unreadable_gitignore_before_write(
+    jordan: Path, tmp_path: Path
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+
+    dest_perm = tmp_path / "ignore-noperm"
+    dest_perm.mkdir()
+    ignore = dest_perm / ".gitignore"
+    ignore.write_text("*\n", encoding="utf-8")
+    if os.geteuid() != 0:
+        ignore.chmod(0)
+        try:
+            with pytest.raises(BundleError, match="cannot read dest .gitignore"):
+                pull_projects(
+                    jordan,
+                    ["private-lab"],
+                    dest_perm,
+                    allow_private=True,
+                    harnesses=["claude-project"],
+                )
+            assert not (dest_perm / "claude-project").exists()
+        finally:
+            ignore.chmod(0o644)
+
+    dest_bin = tmp_path / "ignore-not-utf8"
+    dest_bin.mkdir()
+    (dest_bin / ".gitignore").write_bytes(b"*\xff\xfe not utf-8\n")
+    with pytest.raises(BundleError, match="not valid UTF-8"):
+        pull_projects(
+            jordan,
+            ["private-lab"],
+            dest_bin,
+            allow_private=True,
+            harnesses=["claude-project"],
+        )
+    assert not (dest_bin / "claude-project").exists()
