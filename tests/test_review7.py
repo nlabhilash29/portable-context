@@ -330,7 +330,7 @@ def test_existing_id_preserves_defaults_via_cli_mcp_distill(
             "--title",
             "CLI add",
             "--action",
-            "add",
+            "update",
             "--body",
             "CLI add body",
         ],

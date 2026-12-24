@@ -333,8 +333,10 @@ def propose_update(
             raise FileNotFoundError(
                 f"unknown project {project!r}; valid slugs: {listing}"
             )
+    existing = _find_by_id(root, id)
+    action = "update" if existing is not None else "add"
     meta = {
-        "action": "add",
+        "action": action,
         "harness": harness or "mcp",
         "type": type,
         "id": id,
@@ -343,7 +345,7 @@ def propose_update(
     }
     if project:
         meta["project"] = project
-    if _find_by_id(root, id) is None:
+    if existing is None:
         meta["status"] = "draft"
         meta["privacy"] = "instance_only"
         meta["generated"] = True
@@ -356,5 +358,5 @@ def propose_update(
         meta={k: v for k, v in meta.items() if k not in {"action", "harness"}},
         body=body,
         harness=meta["harness"],
-        action="add",
+        action=action,
     )

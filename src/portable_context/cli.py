@@ -56,9 +56,14 @@ def _echo_schedule_examples(
         click.echo(f"  {format_crontab(expr, command, utc=True)}")
         click.echo("launchd: use the crontab line")
         return
-    click.echo("local crontab (clock in the configured timezone):")
-    click.echo(f"  {format_crontab(spec.local_cron(), command)}")
-    click.echo("launchd snippet (local clock, not written):")
+    zone = spec.timezone
+    if zone and zone != "UTC":
+        click.echo(f"local crontab (clock in {zone}; CRON_TZ={zone} where supported):")
+        click.echo(f"  {format_crontab(spec.local_cron(), command, timezone=zone)}")
+    else:
+        click.echo("local crontab (clock in the configured timezone):")
+        click.echo(f"  {format_crontab(spec.local_cron(), command)}")
+    click.echo("launchd snippet (uses the Mac's own timezone, not written):")
     click.echo(
         format_launchd_plist(
             label=label,
@@ -754,8 +759,14 @@ def _run_sync_cli(instance_path: str | None, no_commit: bool, project: str | Non
         click.echo(f"  skipped duplicate {path.name}")
     for path, reason in result.skipped_blocked:
         click.echo(f"  skipped {path.name}: {reason}")
+    for path, reason in result.failed:
+        click.echo(f"  failed {path.name}: {reason}")
     if result.committed:
         click.echo("  committed")
+    if result.failed:
+        raise click.ClickException(
+            f"{len(result.failed)} approved proposal(s) failed"
+        )
 
 
 @main.group(invoke_without_command=True)
@@ -929,12 +940,14 @@ def sources_run(instance_path: str | None, provider: str | None) -> None:
 
     root = _instance_path(Path(instance_path) if instance_path else None)
     try:
-        written = run_sources(root, provider=provider)
+        result = run_sources(root, provider=provider)
     except (SourcesError, BundleError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
-    click.echo(f"wrote {len(written)} inbox proposal(s)")
-    for path in written:
+    click.echo(f"wrote {len(result.written)} inbox proposal(s)")
+    for path in result.written:
         click.echo(f"  {path}")
+    for label, reason in result.dropped:
+        click.echo(f"  dropped {label}: {reason}")
 
 
 @sources.command("schedule")

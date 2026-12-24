@@ -269,10 +269,6 @@ def run_sync(
         batch_seen.append((title, body))
         existing.append((title, body))
 
-    if result.failed and not result.applied:
-        msgs = "; ".join(f"{p.name}: {err}" for p, err in result.failed)
-        raise SyncError(f"sync failed to apply any approved proposal: {msgs}")
-
     post = scan_tree(root)
     if post:
         listing = "\n".join(f.format() for f in post)
@@ -286,12 +282,15 @@ def run_sync(
     n = len(result.applied)
     d = len(result.skipped_dupes)
     blocked = len(result.skipped_blocked)
-    if n or d or pruned or blocked:
+    failed = len(result.failed)
+    if n or d or pruned or blocked or failed:
         message = f"pctx sync: apply {n} approved inbox proposal(s)"
         if d:
             message += f" ({d} near-duplicate skipped)"
         if blocked:
             message += f" ({blocked} denied or hidden skipped)"
+        if failed:
+            message += f" ({failed} failed)"
         if pruned:
             message += f" (pruned {len(pruned)} archived inbox file(s))"
     else:

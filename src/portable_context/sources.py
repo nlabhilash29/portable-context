@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -31,6 +32,18 @@ DEFAULT_STORE_REL = {
 }
 
 SESSION_SUFFIXES = {".jsonl", ".json"}
+INBOX_ITEM_TYPES = frozenset(
+    {
+        "fact",
+        "preference",
+        "behavior_rule",
+        "project",
+        "decision",
+        "person",
+        "org",
+        "lesson",
+    }
+)
 
 
 class SourcesError(ValueError):
@@ -56,6 +69,12 @@ class Candidate:
     root: Path
     label: str
     session_count: int = 0
+
+
+@dataclass
+class SourcesRunResult:
+    written: list[Path] = field(default_factory=list)
+    dropped: list[tuple[str, str]] = field(default_factory=list)
 
 
 def sources_path(instance_root: Path) -> Path:
@@ -439,7 +458,21 @@ HINTS = (
 )
 
 
-def extractive_items(text: str, *, project: str, source_id: str) -> list[dict[str, Any]]:
+def _item_id_hash(seen: str, body: str) -> str:
+    blob = f"{seen}\n{body}".encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()[:10]
+
+
+def _coerce_summarizer_type(raw: Any) -> str:
+    name = str(raw or "").strip()
+    if name in INBOX_ITEM_TYPES:
+        return name
+    return "lesson"
+
+
+def extractive_items(
+    text: str, *, project: str, source_id: str, seen: str
+) -> list[dict[str, Any]]:
     """Deterministic fallback: no LLM. Keyword lines, else first substantial lines."""
     lines = [ln.strip() for ln in text.splitlines() if len(ln.strip()) >= 16]
     hits = [ln for ln in lines if any(h in ln.lower() for h in HINTS)]
@@ -449,10 +482,11 @@ def extractive_items(text: str, *, project: str, source_id: str) -> list[dict[st
         return []
     body = "\n".join(hits[:16])
     head = re.sub(r"[^a-z0-9]+", "-", hits[0].lower()).strip("-")[:40] or "session"
-    ident = f"lesson.sources-{source_id[:12]}-{head}"
+    digest = _item_id_hash(seen, body)
+    ident = f"lesson.sources-{source_id[:12]}-{head}-{digest}"
     ident = re.sub(r"[^a-z0-9._-]+", "-", ident.lower()).strip(".-")[:80]
     if not re.match(r"^[a-z][a-z0-9._-]*$", ident):
-        ident = "lesson.sources-session"
+        ident = f"lesson.sources-session-{digest}"
     return [
         {
             "type": "lesson",
@@ -474,6 +508,7 @@ def summarize_session(
     project: str,
     source_id: str,
     instance_root: Path,
+    seen: str,
     provider: str | None = None,
 ) -> list[dict[str, Any]]:
     """BYOK when a key is present; otherwise extractive heuristics (offline tests)."""
@@ -484,10 +519,17 @@ def summarize_session(
     items: list[dict[str, Any]] | None = None
     if provider:
         items = _try_llm_items(
-            text, project=project, source_id=source_id, instance_root=instance_root, provider=provider
+            text,
+            project=project,
+            source_id=source_id,
+            instance_root=instance_root,
+            seen=seen,
+            provider=provider,
         )
     if not items:
-        items = extractive_items(text, project=project, source_id=source_id)
+        items = extractive_items(text, project=project, source_id=source_id, seen=seen)
+    for item in items:
+        item["type"] = _coerce_summarizer_type(item.get("type"))
     return items
 
 
@@ -497,6 +539,7 @@ def _try_llm_items(
     project: str,
     source_id: str,
     instance_root: Path,
+    seen: str,
     provider: str | None,
 ) -> list[dict[str, Any]] | None:
     from portable_context.providers import MissingKeyError, chat, resolve_provider
@@ -524,16 +567,20 @@ def _try_llm_items(
         return None
     out: list[dict[str, Any]] = []
     for item in items:
+        body = str(item.get("body") or "")
+        digest = _item_id_hash(seen, body)
         ident = str(item.get("id") or f"lesson.sources-{source_id[:8]}")
         ident = re.sub(r"[^a-z0-9._-]+", "-", ident.lower()).strip(".-")
+        ident = f"{ident}-{digest}"
+        ident = ident.strip(".-")[:80]
         if not re.match(r"^[a-z][a-z0-9._-]*$", ident):
             continue
         out.append(
             {
-                "type": item.get("type") or "lesson",
+                "type": _coerce_summarizer_type(item.get("type")),
                 "id": ident,
                 "title": str(item.get("title") or ident)[:80],
-                "body": str(item.get("body") or ""),
+                "body": body,
                 "project": project,
                 "status": "pending",
                 "privacy": "instance_only",
@@ -556,7 +603,7 @@ def run_sources(
     instance_root: Path,
     *,
     provider: str | None = None,
-) -> list[Path]:
+) -> SourcesRunResult:
     """Summarize new sessions from ticked sources into pending inbox proposals."""
     from portable_context.bundle import refuse_symlinks
 
@@ -567,7 +614,7 @@ def run_sources(
 
     load_instance_config(root)
     entries = load_entries(root)
-    written: list[Path] = []
+    result = SourcesRunResult()
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     auto = auto_approve_enabled(root)
     extra = load_extra_patterns(root)
@@ -597,11 +644,14 @@ def run_sources(
                 project=entry.project,
                 source_id=entry.id,
                 instance_root=root,
+                seen=token,
                 provider=provider,
             )
+            kept = 0
             for item in items:
                 body = str(item.get("body") or "")
                 meta = {k: v for k, v in item.items() if k != "body"}
+                meta["type"] = _coerce_summarizer_type(meta.get("type"))
                 meta["review"] = "pending"
                 blob = yaml.safe_dump(meta, sort_keys=False) + "\n" + body
                 findings = scan_proposal_text(blob, origin=path, extra=extra)
@@ -612,7 +662,9 @@ def run_sources(
                 errors = validate_frontmatter(
                     {**meta, "action": "add", "harness": "sources"}, inbox=True
                 )
+                label = str(meta.get("id") or meta.get("title") or path.name)
                 if errors:
+                    result.dropped.append((label, "; ".join(errors)))
                     continue
                 dest = propose(
                     root,
@@ -622,14 +674,17 @@ def run_sources(
                     session_id=entry.id,
                     action="add",
                 )
-                written.append(dest)
+                result.written.append(dest)
+                kept += 1
+            if items and kept == 0:
+                continue
             new_seen.append(token)
             entry.seen = new_seen[-400:]
             entry.last_run = now
             if source_still_listed(root, entry.id):
                 progress[entry.id] = entry
     merge_entry_progress(root, progress)
-    return written
+    return result
 
 
 def format_entry(entry: SourceEntry) -> str:

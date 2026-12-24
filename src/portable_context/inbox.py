@@ -283,7 +283,7 @@ def apply_proposal(
     action = str(meta.get("action") or "add")
     ident = str(meta.get("id") or "")
     existing = _find_by_id(instance_root, ident) if ident else None
-    updating = action == "update" or (action == "add" and existing is not None)
+    updating = action == "update"
     if tagged:
         from portable_context.bundle import (
             bundle_is_ignored,
@@ -337,6 +337,16 @@ def apply_proposal(
     concept_meta["updated_at"] = today
     if str(concept_meta.get("status") or meta.get("status") or "") in {"draft", "pending"}:
         concept_meta["status"] = "active"
+
+    if action == "add" and existing is not None:
+        _old_meta, old_body = split_frontmatter(existing.read_text(encoding="utf-8"))
+        if (body or "").strip() != (old_body or "").strip():
+            raise ValueError(
+                f"refusing to add: id {ident!r} already exists with different content"
+            )
+        archived = _archive_proposal(instance_root, proposal_path)
+        _note_touched(touched, existing, archived, proposal_path)
+        return existing
 
     if updating:
         if not existing:

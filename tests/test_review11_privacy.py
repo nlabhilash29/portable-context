@@ -79,8 +79,10 @@ def test_find_by_id_sees_ignored_and_denied_ids(jordan: Path) -> None:
         body="Should not fork into lessons/.\n",
         action="add",
     )
-    dest = apply_proposal(jordan, proposal)
-    assert dest == lesson
+    with pytest.raises(ValueError, match="already exists with different content"):
+        apply_proposal(jordan, proposal)
+    assert lesson.is_file()
+    assert "Hidden body" in lesson.read_text(encoding="utf-8")
     assert not (jordan / "lessons" / "lesson.ignored-dup.md").exists()
 
     cfg = jordan / "context.yaml"
@@ -107,8 +109,8 @@ def test_find_by_id_sees_ignored_and_denied_ids(jordan: Path) -> None:
         body="Should not write lessons/.\n",
         action="add",
     )
-    written = apply_proposal(jordan, lesson_dup)
-    assert written == jordan / "projects" / "atlas" / "context.md"
+    with pytest.raises(ValueError, match="already exists with different content"):
+        apply_proposal(jordan, lesson_dup)
     assert not (jordan / "lessons" / "project.atlas.md").exists()
 
 

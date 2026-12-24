@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -15,6 +16,7 @@ from portable_context.config import (
     ConfigError,
     ScheduleSpec,
     apply_schedule_updates,
+    apply_sources_schedule_updates,
     check_workflow_matches_config,
     convert_named_schedule,
     load_instance_config,
@@ -508,3 +510,58 @@ def test_context_yaml_write_failure_restores_workflow(
         apply_schedule_updates(root, cadence="weekly")
     assert cfg_path.read_bytes() == before_cfg
     assert wf_path.read_bytes() == before_wf
+
+
+def test_named_cadence_crontab_prefixes_non_utc_cron_tz(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    result = CliRunner().invoke(
+        main,
+        [
+            "sync",
+            "schedule",
+            "daily",
+            "--timezone",
+            "America/New_York",
+            "--path",
+            str(root),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "CRON_TZ=America/New_York" in result.output
+    assert "Mac's own timezone" in result.output
+    assert "StartCalendarInterval" in result.output
+
+
+def test_schedule_appends_missing_section_byte_for_byte(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    path = root / "context.yaml"
+    original = path.read_text(encoding="utf-8")
+    stripped, n = re.subn(r"(?m)^sync:\n(?:[ \t].*\n)*", "", original)
+    assert n == 1
+    path.write_text(stripped, encoding="utf-8")
+    before = path.read_bytes()
+    apply_schedule_updates(root, cadence="weekly")
+    after = path.read_bytes()
+    prefix = before if before.endswith(b"\n") else before + b"\n"
+    assert after.startswith(prefix)
+    data = yaml.safe_load(after.decode("utf-8"))
+    assert data["sync"]["cadence"] == "weekly"
+    assert data["name"] == yaml.safe_load(original)["name"]
+
+    src_stripped, src_n = re.subn(r"(?m)^sources:\n(?:[ \t].*\n)*", "", original)
+    assert src_n == 1
+    path.write_text(src_stripped, encoding="utf-8")
+    src_before = path.read_bytes()
+    apply_sources_schedule_updates(root, cadence="weekly")
+    src_after = path.read_bytes()
+    src_prefix = src_before if src_before.endswith(b"\n") else src_before + b"\n"
+    assert src_after.startswith(src_prefix)
+    src_data = yaml.safe_load(src_after.decode("utf-8"))
+    assert src_data["sources"]["cadence"] == "weekly"
+
+    flow = re.sub(r"(?m)^sync:\n(?:[ \t].*\n)*", "sync: { cadence: daily }\n", original)
+    path.write_text(flow, encoding="utf-8")
+    before_flow = path.read_bytes()
+    with pytest.raises(ConfigError, match="unusual"):
+        apply_schedule_updates(root, cadence="weekly")
+    assert path.read_bytes() == before_flow

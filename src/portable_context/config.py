@@ -860,8 +860,11 @@ def check_workflow_matches_config(root: Path, cfg: InstanceConfig | None = None)
     return found
 
 
-def format_crontab(cron_expr: str, command: str, *, utc: bool = False) -> str:
-    prefix = "CRON_TZ=UTC " if utc else ""
+def format_crontab(
+    cron_expr: str, command: str, *, utc: bool = False, timezone: str | None = None
+) -> str:
+    tz = "UTC" if utc else timezone
+    prefix = f"CRON_TZ={tz} " if tz else ""
     return f"{prefix}{cron_expr} /usr/bin/env {command}"
 
 
@@ -925,10 +928,24 @@ def patch_yaml_section_scalars(text: str, section: str, updates: dict[str, Any])
             start = i
             break
     if start is None:
-        raise ConfigError(
-            f"cannot safely update {section}: (missing or unusual layout); "
-            "edit context.yaml by hand"
+        suffix = "" if (not text or text.endswith("\n")) else "\n"
+        appended = [f"{section}:\n"]
+        appended.extend(
+            f"  {name}: {_format_yaml_scalar(value)}\n" for name, value in updates.items()
         )
+        new_text = text + suffix + "".join(appended)
+        loaded = yaml.safe_load(new_text)
+        if not isinstance(loaded, dict) or not isinstance(loaded.get(section), dict):
+            raise ConfigError(
+                f"cannot safely update {section}: unusual layout; edit context.yaml by hand"
+            )
+        for name in updates:
+            if name not in loaded[section]:
+                raise ConfigError(
+                    f"cannot safely update {section}.{name}: append did not round-trip; "
+                    "edit context.yaml by hand"
+                )
+        return new_text
     after = lines[start].split(":", 1)[1].strip()
     if after.startswith("{") or after.startswith("&") or after.startswith("*"):
         raise ConfigError(

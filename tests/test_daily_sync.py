@@ -90,6 +90,18 @@ def test_sync_workflow_least_privilege() -> None:
         assert "contents: write" in text
 
 
+def test_instance_sync_workflow_pushes_before_failing_the_job() -> None:
+    text = Path("templates/instance/.github/workflows/pctx-sync.yml").read_text(
+        encoding="utf-8"
+    )
+    sync_at = text.index("pctx sync --path")
+    push_at = text.index("git push")
+    fail_at = text.index("Fail if sync failed")
+    assert sync_at < push_at < fail_at
+    assert "continue-on-error: true" in text
+    assert "id: inbox-sync" in text
+
+
 def test_auto_approve_off_by_default(jordan: Path) -> None:
     from portable_context.sources import auto_approve_enabled
 
@@ -183,8 +195,10 @@ def test_sync_no_cross_project_move(jordan: Path) -> None:
         harness="manual",
         action="update",
     )
-    with pytest.raises(SyncError, match="bundle"):
-        run_sync(jordan, commit=False)
+    result = run_sync(jordan, commit=False)
+    assert result.applied == []
+    assert result.failed
+    assert any("bundle" in err for _path, err in result.failed)
     assert dest.is_file()
     assert "atlas only" in dest.read_text(encoding="utf-8")
     assert not (jordan / "projects" / "onboarding" / "knowledge" / "lesson.stay-atlas.md").exists()
@@ -459,3 +473,50 @@ def test_docs_no_chatgpt_connector() -> None:
     assert "does **not** ship a ChatGPT" in connectors or "does **not** ship a ChatGPT" in readme
     assert "chatgpt-project" in readme
     assert "pctx pull" in connectors and "chatgpt-project" in connectors
+
+
+def test_sync_prints_failures_and_exits_nonzero(jordan: Path) -> None:
+    _approved(
+        jordan,
+        ident="lesson.ok-apply",
+        title="Ok apply",
+        body="We decided the good proposal still applies.",
+    )
+    bad = _approved(
+        jordan,
+        ident="lesson.unknown-proj",
+        title="Unknown proj",
+        body="We decided unknown project is a failure.",
+        project="no-such-bundle",
+    )
+    runner = CliRunner()
+    result = runner.invoke(main, ["sync", "--path", str(jordan), "--no-commit"])
+    assert result.exit_code != 0
+    assert "failed" in result.output
+    assert "unknown project" in result.output.lower()
+    assert (jordan / "projects" / "atlas" / "knowledge" / "lesson.ok-apply.md").is_file()
+    assert bad.is_file()
+
+
+def test_sync_commits_applied_before_reporting_failures(jordan: Path) -> None:
+    _git_init(jordan)
+    before = _head(jordan)
+    _approved(
+        jordan,
+        ident="lesson.commit-ok",
+        title="Commit ok",
+        body="We decided applied proposals still commit.",
+    )
+    _approved(
+        jordan,
+        ident="lesson.commit-fail",
+        title="Commit fail",
+        body="We decided this unknown project fails after the commit.",
+        project="no-such-bundle",
+    )
+    result = run_sync(jordan, commit=True)
+    assert result.applied
+    assert result.failed
+    assert result.committed is True
+    assert _head(jordan) != before
+    assert (jordan / "projects" / "atlas" / "knowledge" / "lesson.commit-ok.md").is_file()

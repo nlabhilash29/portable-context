@@ -11,6 +11,7 @@ from click.testing import CliRunner
 
 from portable_context.cli import main
 from portable_context.concept import split_frontmatter
+from portable_context.inbox import apply_proposal, propose, set_review
 from portable_context.sources import (
     SourceEntry,
     SourcesError,
@@ -70,7 +71,7 @@ def test_unticked_path_never_read(jordan: Path, tmp_path: Path) -> None:
         read_source_text(other / "secret.jsonl", allowed)
     with pytest.raises(SourcesError, match="allowlist"):
         assert_path_allowed(other / "secret.jsonl", allowed)
-    written = run_sources(jordan)
+    written = run_sources(jordan).written
     blob = "\n".join(p.read_text(encoding="utf-8") for p in written)
     assert UNTICKED not in blob
     assert written
@@ -102,7 +103,7 @@ def test_removal_stops_reads(jordan: Path, tmp_path: Path) -> None:
         encoding="utf-8",
     )
     entry = add_source(jordan, tool="codex", root=root, project="atlas", ident="codex-atlas")
-    first = run_sources(jordan)
+    first = run_sources(jordan).written
     assert first
     remove_source(jordan, entry.id)
     runner = CliRunner()
@@ -113,7 +114,7 @@ def test_removal_stops_reads(jordan: Path, tmp_path: Path) -> None:
         _session_jsonl(f"We decided {AFTER_REMOVE} should never be ingested."),
         encoding="utf-8",
     )
-    second = run_sources(jordan)
+    second = run_sources(jordan).written
     assert second == []
     inbox_text = "\n".join(p.read_text(encoding="utf-8") for p in (jordan / "inbox").glob("*.md"))
     assert AFTER_REMOVE not in inbox_text
@@ -240,7 +241,7 @@ def test_sources_run_pending_not_auto_approved(jordan: Path, tmp_path: Path) -> 
     )
     add_source(jordan, tool="claude-code", root=root, project="atlas")
     assert auto_approve_enabled(jordan) is False
-    written = run_sources(jordan)
+    written = run_sources(jordan).written
     assert written
     meta, _ = split_frontmatter(written[0].read_text(encoding="utf-8"))
     assert meta.get("review") == "pending"
@@ -261,7 +262,7 @@ def test_auto_approve_never_on_scan_findings(jordan: Path, tmp_path: Path) -> No
         encoding="utf-8",
     )
     add_source(jordan, tool="claude-code", root=root, project="atlas")
-    written = run_sources(jordan)
+    written = run_sources(jordan).written
     assert written
     meta, _ = split_frontmatter(written[0].read_text(encoding="utf-8"))
     assert meta.get("review") == "pending"
@@ -299,3 +300,132 @@ def test_sources_cli_add_list_remove(jordan: Path, tmp_path: Path) -> None:
     assert removed.exit_code == 0, removed.output
     listed = runner.invoke(main, ["sources", "list", "--path", str(jordan)])
     assert "cli-atlas" not in listed.output
+
+
+def test_extractive_ids_unique_per_session_and_add_refuses_overwrite(
+    jordan: Path, tmp_path: Path
+) -> None:
+    root = tmp_path / "sess"
+    root.mkdir()
+    prefix = "We decided atlas ships next as a standing rule always."
+    (root / "a.jsonl").write_text(
+        _session_jsonl(prefix + " Session A unique payload here."),
+        encoding="utf-8",
+    )
+    (root / "b.jsonl").write_text(
+        _session_jsonl(prefix + " Session B unique payload here."),
+        encoding="utf-8",
+    )
+    add_source(jordan, tool="claude-code", root=root, project="atlas")
+    result = run_sources(jordan)
+    assert len(result.written) == 2
+    ids: list[str] = []
+    bodies: dict[str, str] = {}
+    for path in result.written:
+        meta, body = split_frontmatter(path.read_text(encoding="utf-8"))
+        ident = str(meta["id"])
+        ids.append(ident)
+        bodies[ident] = body
+        set_review(jordan, ident, "approved")
+    assert ids[0] != ids[1]
+    from portable_context.sync import run_sync
+
+    synced = run_sync(jordan, commit=False)
+    assert len(synced.applied) == 2
+    assert synced.failed == []
+    knowledge = jordan / "projects" / "atlas" / "knowledge"
+    written_files = [knowledge / f"{ident}.md" for ident in ids]
+    assert all(p.is_file() for p in written_files)
+    clash = propose(
+        jordan,
+        meta={
+            "type": "lesson",
+            "id": ids[0],
+            "title": "Clash",
+            "project": "atlas",
+            "review": "approved",
+        },
+        body="A different body that must not overwrite the first session.",
+        action="add",
+    )
+    with pytest.raises(ValueError, match="already exists with different content"):
+        apply_proposal(jordan, clash)
+    original = written_files[0].read_text(encoding="utf-8")
+    assert bodies[ids[0]].strip() in original
+    assert "must not overwrite" not in original
+    same = propose(
+        jordan,
+        meta={
+            "type": "lesson",
+            "id": ids[0],
+            "title": "Same",
+            "project": "atlas",
+            "review": "approved",
+        },
+        body=bodies[ids[0]],
+        action="add",
+    )
+    before = written_files[0].read_bytes()
+    dest = apply_proposal(jordan, same)
+    assert dest == written_files[0]
+    assert written_files[0].read_bytes() == before
+
+
+def test_unknown_summarizer_type_maps_and_drops_are_reported(
+    jordan: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sess"
+    root.mkdir()
+    (root / "s.jsonl").write_text(
+        _session_jsonl("We decided this session is durable enough to retry."),
+        encoding="utf-8",
+    )
+    add_source(jordan, tool="claude-code", root=root, project="atlas", ident="drop-src")
+
+    def fake_bad(_text: str, **_kwargs: object) -> list[dict]:
+        return [
+            {
+                "type": "insight",
+                "id": "Not Valid ID",
+                "title": "Bad",
+                "body": "We decided this item is dropped.",
+                "project": "atlas",
+                "status": "pending",
+                "privacy": "instance_only",
+                "generated": True,
+                "verified": False,
+            }
+        ]
+
+    monkeypatch.setattr(sources_mod, "summarize_session", fake_bad)
+    first = run_sources(jordan)
+    assert first.written == []
+    assert first.dropped
+    assert load_entries(jordan)[0].seen == []
+    ran = CliRunner().invoke(main, ["sources", "run", "--path", str(jordan)])
+    assert ran.exit_code == 0, ran.output
+    assert "dropped" in ran.output
+    assert load_entries(jordan)[0].seen == []
+
+    def fake_ok(_text: str, **_kwargs: object) -> list[dict]:
+        return [
+            {
+                "type": "insight",
+                "id": "lesson.mapped-insight",
+                "title": "Mapped",
+                "body": "We decided unknown types map to lesson.",
+                "project": "atlas",
+                "status": "pending",
+                "privacy": "instance_only",
+                "generated": True,
+                "verified": False,
+            }
+        ]
+
+    monkeypatch.setattr(sources_mod, "summarize_session", fake_ok)
+    second = run_sources(jordan)
+    assert second.written
+    meta, _ = split_frontmatter(second.written[0].read_text(encoding="utf-8"))
+    assert meta["type"] == "lesson"
+    assert meta["id"] == "lesson.mapped-insight"
+    assert load_entries(jordan)[0].seen

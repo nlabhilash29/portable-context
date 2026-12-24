@@ -38,12 +38,18 @@ jobs:
         if: steps.inst.outputs.instance == 'true'
         run: pctx sync schedule --check --path .
       - name: Scheduled inbox sync
+        id: inbox-sync
         if: steps.inst.outputs.instance == 'true'
+        continue-on-error: true
         run: pctx sync --path .
         # Applies review: approved only. Skips when this checkout has no context.yaml
-        # (the public template). Scan findings refuse to commit.
+        # (the public template). Scan findings refuse to commit. continue-on-error so
+        # the Push step still lands whatever this run committed before we fail the job.
       - name: Push
         if: steps.inst.outputs.instance == 'true'
         run: |
           git pull --rebase --autostash || true
           git push
+      - name: Fail if sync failed
+        if: always() && steps.inst.outputs.instance == 'true' && steps.inbox-sync.outcome == 'failure'
+        run: exit 1
