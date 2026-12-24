@@ -1027,9 +1027,13 @@ def validate_pull(
             )
         names_only = [s for s, _ in blocked]
         if cleanup_stale:
-            removed = _remove_generated_dest_outputs(dest, names_only, names)
+            removed = _remove_privacy_stale_outputs(dest, names_only)
             if removed:
-                msg += f". Removed stale dest outputs for: {', '.join(names_only)}"
+                listed = ", ".join(_rel_to_dest(dest, p) for p in removed)
+                msg += (
+                    f". Removed stale dest outputs: {listed}. "
+                    "Re-pull any other projects that were in those files."
+                )
         raise BundleError(msg)
     exportable_slugs(root, slugs)
     return names
@@ -1050,6 +1054,15 @@ _OWNED_DEST_FILENAMES = {
 }
 
 _OWNED_FILES_SUBDIR = {"claude-project", "chatgpt-project", "grok"}
+
+_WORKDIR_SHARED_FILES = (
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    ".cursor/rules/portable-context.md",
+)
+
+PCTX_DEST_HEADER = "# Portable Context — "
 
 
 def _delete_owned_path(dest: Path, path: Path, *, directory: bool = False) -> bool:
@@ -1072,6 +1085,62 @@ def _delete_owned_path(dest: Path, path: Path, *, directory: bool = False) -> bo
         path.unlink()
         return True
     return False
+
+
+def _rel_to_dest(dest: Path, path: Path) -> str:
+    try:
+        return path.resolve().relative_to(Path(dest).resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _is_pctx_generated_dest_text(text: str) -> bool:
+    return text.lstrip("\ufeff").startswith(PCTX_DEST_HEADER)
+
+
+def _contains_slug_section(text: str, slug: str) -> bool:
+    """True when a pctx dest file includes this slug's project section."""
+    body = text.lstrip("\ufeff")
+    first = body.splitlines()[0] if body else ""
+    if first.startswith(PCTX_DEST_HEADER):
+        names = [n.strip() for n in first[len(PCTX_DEST_HEADER) :].split(",")]
+        if slug in names:
+            return True
+    if f"projects/{slug}" in body.replace("\\", "/"):
+        return True
+    if re.search(
+        rf"^## Project:.*(?<![A-Za-z0-9_-]){re.escape(slug)}(?![A-Za-z0-9_-])",
+        body,
+        re.IGNORECASE | re.MULTILINE,
+    ):
+        return True
+    return False
+
+
+def _remove_privacy_stale_outputs(dest: Path, slugs: list[str]) -> list[Path]:
+    """On a privacy refuse, drop that slug's generated dest files across all harnesses."""
+    removed = _remove_generated_dest_outputs(dest, slugs, list(NATIVE_HARNESSES))
+    dest = Path(dest).expanduser()
+    if not dest.exists() or dest.is_symlink() or not dest.is_dir():
+        return removed
+    dest = dest.resolve()
+    for rel in _WORKDIR_SHARED_FILES:
+        path = dest.joinpath(*Path(rel).parts)
+        if path.is_symlink():
+            raise BundleError(f"refusing to delete symlink {path}")
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if not _is_pctx_generated_dest_text(text):
+            continue
+        if not any(_contains_slug_section(text, slug) for slug in slugs):
+            continue
+        if _delete_owned_path(dest, path):
+            removed.append(path)
+    return removed
 
 
 def _remove_generated_dest_outputs(
