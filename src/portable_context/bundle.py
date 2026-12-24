@@ -6,6 +6,7 @@ import fnmatch
 import os
 import re
 import shutil
+import sys
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -37,6 +38,8 @@ WORKDIR_HARNESSES = ("cursor", "claude-code", "codex", "gemini")
 NATIVE_HARNESSES = ("claude-project", "chatgpt-project", "grok", "grok-bot")
 PULL_HARNESSES = WORKDIR_HARNESSES + NATIVE_HARNESSES
 PCTX_DEST_HEADER = "# Portable Context — "
+PCTX_PRIVATE_HEADER = "# PRIVATE (do not commit or share)"
+PCTX_PRIVATE_GITIGNORE = "*\n"
 SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 SLUG_RE = re.compile(SLUG_PATTERN)
 
@@ -275,6 +278,119 @@ def refuse_symlinks(
         raise BundleError(
             "refusing to operate: symlink(s) in instance or write targets:\n" + listing
         )
+
+
+def _require_local_dest(dest: Path) -> None:
+    text = str(dest)
+    if "://" in text or text.startswith("git@"):
+        raise BundleError(
+            f"--allow-private requires a local --dest path; refusing {text!r}"
+        )
+
+
+def dest_git_worktree(dest: Path) -> Path | None:
+    """Git toplevel if ``dest`` sits in a working tree, else None.
+
+    Walks ``dest`` and each ancestor looking for a ``.git`` file or directory.
+    ``dest`` need not exist yet.
+    """
+    raw = Path(dest).expanduser()
+    probe = raw
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    try:
+        probe_res = probe.resolve()
+    except OSError:
+        probe_res = probe
+    for candidate in (probe_res, *probe_res.parents):
+        marker = candidate / ".git"
+        try:
+            if marker.exists() or marker.is_symlink():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def dest_inside_instance(root: Path, dest: Path) -> bool:
+    """True when resolved ``dest`` is the instance root or a path under it."""
+    root_res = Path(root).expanduser().resolve()
+    dest_res = Path(dest).expanduser().resolve()
+    if dest_res == root_res:
+        return True
+    try:
+        dest_res.relative_to(root_res)
+        return True
+    except ValueError:
+        return False
+
+
+def refuse_private_dest(root: Path, dest: Path) -> None:
+    """Fail closed: ``--allow-private`` dest must be local, outside git, outside the instance."""
+    dest_raw = Path(dest).expanduser()
+    _require_local_dest(dest_raw)
+    git_root = dest_git_worktree(dest_raw)
+    if git_root is not None:
+        raise BundleError(
+            "--allow-private refuses dest inside a git working tree "
+            f"({git_root}); choose a local directory outside git"
+        )
+    if dest_inside_instance(root, dest_raw):
+        raise BundleError(
+            "--allow-private refuses dest inside the instance repo "
+            f"({Path(root).expanduser().resolve()})"
+        )
+
+
+def mark_private_text(text: str) -> str:
+    """Insert the PRIVATE header without breaking YAML frontmatter or dest cleanup."""
+    if not text:
+        return PCTX_PRIVATE_HEADER + "\n"
+    bom = ""
+    body = text
+    if body.startswith("\ufeff"):
+        bom = "\ufeff"
+        body = body[1:]
+    if body.startswith("---"):
+        lines = body.splitlines(keepends=True)
+        if lines and lines[0].strip() == "---":
+            for i, line in enumerate(lines[1:], start=1):
+                if line.strip() == "---":
+                    head = "".join(lines[: i + 1])
+                    rest = "".join(lines[i + 1 :])
+                    marked = mark_private_text(rest.lstrip("\n"))
+                    joiner = "" if head.endswith("\n") else "\n"
+                    return bom + head + joiner + marked
+    if body.startswith(PCTX_PRIVATE_HEADER):
+        return text if text.endswith("\n") else text + "\n"
+    if body.startswith(PCTX_DEST_HEADER):
+        first, sep, rest = body.partition("\n")
+        if rest.startswith(PCTX_PRIVATE_HEADER):
+            return text if text.endswith("\n") else text + "\n"
+        inserted = first + "\n" + PCTX_PRIVATE_HEADER + "\n" + rest
+        if not inserted.endswith("\n"):
+            inserted += "\n"
+        return bom + inserted
+    marked = PCTX_PRIVATE_HEADER + "\n" + body
+    if not marked.endswith("\n"):
+        marked += "\n"
+    return bom + marked
+
+
+def _warn_private_export(slugs: list[str], dest: Path) -> None:
+    names = ", ".join(slugs)
+    print(
+        f"warning: exported private bundle(s) {names} to {dest}; do not commit or share.",
+        file=sys.stderr,
+    )
+
+
+def _ensure_private_gitignore(dest: Path) -> Path | None:
+    path = Path(dest) / ".gitignore"
+    if path.exists() or path.is_symlink():
+        return None
+    path.write_text(PCTX_PRIVATE_GITIGNORE, encoding="utf-8")
+    return path
 
 
 def project_slug_for(root: Path, path: Path) -> str | None:
@@ -886,6 +1002,7 @@ def render_bundle_markdown(
     include_attached: bool = True,
     max_bytes: int | None = None,
     allow_instance_only: bool = True,
+    mark_private: bool = False,
 ) -> str:
     """Compile thin core + named bundles (and attach, budgeted)."""
     root = Path(root).expanduser()
@@ -956,15 +1073,19 @@ def render_bundle_markdown(
         )
         parts.extend(["", note, ""])
     text = "\n".join(parts).rstrip() + "\n"
+    if mark_private:
+        text = mark_private_text(text)
     return _fit_bytes(text, cap)
 
 
-def exportable_slugs(root: Path, slugs: list[str]) -> list[str]:
+def exportable_slugs(
+    root: Path, slugs: list[str], *, allow_private: bool = False
+) -> list[str]:
     """Slugs that may be written into dest harness files / uploads."""
     out: list[str] = []
     for slug in slugs:
         manifest = load_manifest(root, slug)
-        if not is_exportable(manifest):
+        if not is_exportable(manifest) and not allow_private:
             raise BundleError(
                 f"project {slug!r} is instance_only; refusing dest AGENTS.md / upload export. "
                 f"To opt in, set `privacy: public_ok` in projects/{slug}/manifest.yaml"
@@ -982,11 +1103,15 @@ def _validate_pull_harnesses(harnesses: list[str]) -> None:
         )
 
 
-def _plan_upload_files(root: Path, slugs: list[str]) -> list[tuple[str, str]]:
+def _plan_upload_files(
+    root: Path, slugs: list[str], *, mark_private: bool = False
+) -> list[tuple[str, str]]:
     """Dest-only paste files: ``render/chatgpt-<slug>.txt`` and ``claude-project-<slug>.md``."""
     planned: list[tuple[str, str]] = []
     for slug in slugs:
-        body = render_bundle_markdown(root, [slug], allow_instance_only=False)
+        body = render_bundle_markdown(
+            root, [slug], allow_instance_only=False, mark_private=mark_private
+        )
         planned.append((f"render/chatgpt-{slug}.txt", body))
         planned.append((f"render/claude-project-{slug}.md", body))
     return planned
@@ -998,6 +1123,7 @@ def _plan_files_folder(
     dest_prefix: str,
     *,
     max_bytes: int | None = None,
+    mark_private: bool = False,
 ) -> list[tuple[str, str]]:
     planned: list[tuple[str, str]] = []
     cap = max_bytes if max_bytes is not None else load_manifest(root, slug).budgets.get(
@@ -1010,7 +1136,8 @@ def _plan_files_folder(
         remaining = cap - used
         if remaining <= 0:
             return
-        fitted = _fit_bytes(text, remaining, pointer=f"projects/{slug}/{rel}")
+        payload = mark_private_text(text) if mark_private else text
+        fitted = _fit_bytes(payload, remaining, pointer=f"projects/{slug}/{rel}")
         planned.append((f"{dest_prefix}/{rel}", fitted))
         used += len(fitted.encode("utf-8"))
 
@@ -1032,8 +1159,16 @@ def _plan_files_folder(
     return planned
 
 
-def _instructions_for(root: Path, slugs: list[str], *, max_chars: int | None = None) -> str:
-    text = render_bundle_markdown(root, slugs, allow_instance_only=False)
+def _instructions_for(
+    root: Path,
+    slugs: list[str],
+    *,
+    max_chars: int | None = None,
+    mark_private: bool = False,
+) -> str:
+    text = render_bundle_markdown(
+        root, slugs, allow_instance_only=False, mark_private=mark_private
+    )
     if max_chars is not None and len(text) > max_chars:
         text = text[: max(0, max_chars - 1)] + "…"
         if not text.endswith("\n"):
@@ -1041,32 +1176,61 @@ def _instructions_for(root: Path, slugs: list[str], *, max_chars: int | None = N
     return text if text.endswith("\n") else text + "\n"
 
 
-def _plan_native_harness(root: Path, slugs: list[str], harness: str) -> list[tuple[str, str]]:
+def _plan_native_harness(
+    root: Path, slugs: list[str], harness: str, *, mark_private: bool = False
+) -> list[tuple[str, str]]:
     """Map one bundle onto that harness's own project structure. Memory only."""
     planned: list[tuple[str, str]] = []
     for slug in slugs:
         manifest = load_manifest(root, slug)
         if harness == "claude-project":
             prefix = f"claude-project/{slug}"
-            planned.append((f"{prefix}/instructions.md", _instructions_for(root, [slug])))
-            planned.extend(_plan_files_folder(root, slug, f"{prefix}/files"))
+            planned.append(
+                (
+                    f"{prefix}/instructions.md",
+                    _instructions_for(root, [slug], mark_private=mark_private),
+                )
+            )
+            planned.extend(
+                _plan_files_folder(
+                    root, slug, f"{prefix}/files", mark_private=mark_private
+                )
+            )
         elif harness == "chatgpt-project":
             prefix = f"chatgpt-project/{slug}"
             planned.append(
                 (
                     f"{prefix}/instructions.txt",
                     _instructions_for(
-                        root, [slug], max_chars=CHATGPT_PROJECT_INSTRUCTIONS_MAX_CHARS
+                        root,
+                        [slug],
+                        max_chars=CHATGPT_PROJECT_INSTRUCTIONS_MAX_CHARS,
+                        mark_private=mark_private,
                     ),
                 )
             )
-            planned.extend(_plan_files_folder(root, slug, f"{prefix}/files"))
+            planned.extend(
+                _plan_files_folder(
+                    root, slug, f"{prefix}/files", mark_private=mark_private
+                )
+            )
         elif harness == "grok":
             prefix = f"grok-project/{slug}"
-            planned.append((f"{prefix}/instructions.md", _instructions_for(root, [slug])))
-            planned.extend(_plan_files_folder(root, slug, f"{prefix}/files"))
+            planned.append(
+                (
+                    f"{prefix}/instructions.md",
+                    _instructions_for(root, [slug], mark_private=mark_private),
+                )
+            )
+            planned.extend(
+                _plan_files_folder(
+                    root, slug, f"{prefix}/files", mark_private=mark_private
+                )
+            )
         elif harness == "grok-bot":
-            body = render_bundle_markdown(root, [slug], allow_instance_only=False)
+            body = render_bundle_markdown(
+                root, [slug], allow_instance_only=False, mark_private=mark_private
+            )
             header = yaml.safe_dump(
                 {
                     "name": slug,
@@ -1085,7 +1249,11 @@ def _plan_native_harness(root: Path, slugs: list[str], harness: str) -> list[tup
 
 
 def _plan_dest_outputs(
-    root: Path, slugs: list[str], harnesses: list[str]
+    root: Path,
+    slugs: list[str],
+    harnesses: list[str],
+    *,
+    mark_private: bool = False,
 ) -> list[tuple[str, str]]:
     """Render and scan every dest file in memory. Dest is not touched."""
     extra = load_extra_patterns(root)
@@ -1101,7 +1269,9 @@ def _plan_dest_outputs(
             )
             for s in slugs
         )
-        combined = render_bundle_markdown(root, slugs, allow_instance_only=False)
+        combined = render_bundle_markdown(
+            root, slugs, allow_instance_only=False, mark_private=mark_private
+        )
         agents = _fit_bytes(combined, agents_cap, pointer="projects/")
         want_agents = any(h in workdir for h in ("cursor", "codex"))
         want_claude = any(h in workdir for h in ("claude-code", "cursor"))
@@ -1116,10 +1286,12 @@ def _plan_dest_outputs(
             planned.append(("GEMINI.md", agents))
 
     if write_paste:
-        planned.extend(_plan_upload_files(root, slugs))
+        planned.extend(_plan_upload_files(root, slugs, mark_private=mark_private))
 
     for harness in natives:
-        planned.extend(_plan_native_harness(root, slugs, harness))
+        planned.extend(
+            _plan_native_harness(root, slugs, harness, mark_private=mark_private)
+        )
 
     for rel, text in planned:
         _refuse_findings(rel, text, extra=extra)
@@ -1162,7 +1334,9 @@ def _planned_dest_paths(
     return paths
 
 
-def _privacy_blockers(root: Path, slugs: list[str]) -> list[tuple[str, str]]:
+def _privacy_blockers(
+    root: Path, slugs: list[str], *, allow_private: bool = False
+) -> list[tuple[str, str]]:
     """Slugs that must not be exported, with a short reason."""
     blocked: list[tuple[str, str]] = []
     for slug in slugs:
@@ -1175,6 +1349,8 @@ def _privacy_blockers(root: Path, slugs: list[str]) -> list[tuple[str, str]]:
             ignored = False
         if ignored:
             blocked.append((slug, "ignored"))
+            continue
+        if allow_private:
             continue
         try:
             if not is_exportable(load_manifest(root, slug)):
@@ -1191,6 +1367,7 @@ def validate_pull(
     harnesses: list[str] | None = None,
     *,
     cleanup_stale: bool = True,
+    allow_private: bool = False,
 ) -> list[str]:
     """Same checks as a real pull: symlink, denied, ignored, unknown, exportable, harness."""
     root_raw = Path(root).expanduser()
@@ -1198,6 +1375,8 @@ def validate_pull(
     refuse_symlinks(root_raw, dest=dest_raw)
     root = root_raw.resolve()
     dest = dest_raw.resolve()
+    if allow_private:
+        refuse_private_dest(root_raw, dest_raw)
     names = list(harnesses) if harnesses is not None else ["cursor", "claude-code"]
     _validate_pull_harnesses(names)
     known = set(list_project_slugs(root, include_denied=True))
@@ -1207,7 +1386,7 @@ def validate_pull(
             raise BundleError(f"unreadable project bundle {slug!r}")
         if slug not in known and not is_denied_slug(root, slug) and not bundle_is_ignored(root, slug):
             raise BundleError(f"unknown project {slug!r}")
-    blocked = _privacy_blockers(root, slugs)
+    blocked = _privacy_blockers(root, slugs, allow_private=allow_private)
     if blocked:
         slug, reason = blocked[0]
         if reason == "denied":
@@ -1229,7 +1408,7 @@ def validate_pull(
                     "Re-pull any other projects that were in those files."
                 )
         raise BundleError(msg)
-    exportable_slugs(root, slugs)
+    exportable_slugs(root, slugs, allow_private=allow_private)
     return names
 
 
@@ -1490,20 +1669,34 @@ def write_dest_render(
     *,
     harnesses: list[str] | None = None,
     dry_run: bool = False,
+    allow_private: bool = False,
 ) -> list[Path]:
     """Write project files into ``dest``. Scans rendered bytes; fails closed."""
     names = validate_pull(
-        root, slugs, dest, harnesses, cleanup_stale=not dry_run
+        root,
+        slugs,
+        dest,
+        harnesses,
+        cleanup_stale=not dry_run,
+        allow_private=allow_private,
     )
     dest_raw = Path(dest).expanduser()
     root = Path(root).expanduser().resolve()
     dest = dest_raw.resolve()
     if dry_run:
+        if allow_private:
+            _warn_private_export(list(slugs), dest)
         return _planned_dest_paths(slugs, dest, names)
-    planned = _plan_dest_outputs(root, slugs, names)
+    planned = _plan_dest_outputs(root, slugs, names, mark_private=allow_private)
     dest.mkdir(parents=True, exist_ok=True)
     _remove_generated_dest_outputs(dest, slugs, names)
-    return _commit_dest_outputs(dest, planned)
+    written = _commit_dest_outputs(dest, planned)
+    if allow_private:
+        ignore = _ensure_private_gitignore(dest)
+        if ignore is not None:
+            written.append(ignore)
+        _warn_private_export(list(slugs), dest)
+    return written
 
 
 def pull_projects(
@@ -1513,8 +1706,16 @@ def pull_projects(
     *,
     harnesses: list[str] | None = None,
     dry_run: bool = False,
+    allow_private: bool = False,
 ) -> list[Path]:
-    return write_dest_render(root, slugs, dest, harnesses=harnesses, dry_run=dry_run)
+    return write_dest_render(
+        root,
+        slugs,
+        dest,
+        harnesses=harnesses,
+        dry_run=dry_run,
+        allow_private=allow_private,
+    )
 
 
 def slugify_folder(name: str) -> str:

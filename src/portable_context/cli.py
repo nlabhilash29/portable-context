@@ -117,6 +117,12 @@ def init(repo: str | None, dest: str | None, force: bool, github: bool) -> None:
 )
 @click.option("--dry-run", is_flag=True, help="Compile, then list harness files without writing them.")
 @click.option("--skip-install", is_flag=True, help="Fetch + compile only.")
+@click.option(
+    "--allow-private",
+    is_flag=True,
+    default=False,
+    help="Owner-only: export named instance_only bundles to a local --dest outside git. Per invocation; not a config or env default.",
+)
 def pull(
     slugs: tuple[str, ...],
     repo: str | None,
@@ -126,9 +132,18 @@ def pull(
     harnesses: tuple[str, ...],
     dry_run: bool,
     skip_install: bool,
+    allow_private: bool,
 ) -> None:
     """With slugs: write those bundles into --dest. With no args: clone/fetch + global install."""
+    if allow_private and not slugs:
+        raise click.ClickException(
+            "--allow-private requires named project slugs and --dest"
+        )
     if slugs:
+        if allow_private and not dest:
+            raise click.ClickException(
+                "--allow-private requires --dest (a local directory outside git)"
+            )
         root = _instance_path(Path(instance_path) if instance_path else None)
         target = Path(dest).expanduser() if dest else Path.cwd()
         try:
@@ -138,6 +153,7 @@ def pull(
                 target,
                 harnesses=list(harnesses) or None,
                 dry_run=dry_run,
+                allow_private=allow_private,
             )
         except (BundleError, ConceptParseError, ValueError) as exc:
             raise click.ClickException(str(exc)) from exc

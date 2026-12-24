@@ -1,0 +1,321 @@
+"""Owner ``pctx pull --allow-private``: instance_only local export, fail closed."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from portable_context.bundle import (
+    BundleError,
+    PCTX_PRIVATE_HEADER,
+    pull_projects,
+)
+from portable_context.cli import main
+from portable_context.mcp_tools import get_project_context
+
+from tests.test_project_bundles import _write_project
+from tests.test_mcp_http import _client, _rpc, _session
+
+
+NATIVE_HARNESSES = ("claude-project", "chatgpt-project", "grok", "grok-bot")
+
+HARNESS_OUTPUT = {
+    "claude-project": Path("claude-project") / "private-lab" / "instructions.md",
+    "chatgpt-project": Path("chatgpt-project") / "private-lab" / "instructions.txt",
+    "grok": Path("grok-project") / "private-lab" / "instructions.md",
+    "grok-bot": Path("skills") / "private-lab" / "SKILL.md",
+}
+
+
+def _blob(root: Path) -> str:
+    chunks: list[str] = []
+    if not root.exists():
+        return ""
+    for path in root.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            chunks.append(path.read_text(encoding="utf-8"))
+    return "\n".join(chunks)
+
+
+def _cli_blob(result) -> str:  # type: ignore[no-untyped-def]
+    return (result.output or "") + (result.stderr or "") + str(result.exception or "")
+
+
+def test_allow_private_exports_instance_only_for_each_harness(
+    jordan: Path, tmp_path: Path
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    for harness in NATIVE_HARNESSES:
+        dest = tmp_path / f"out-{harness}"
+        written = pull_projects(
+            jordan,
+            ["private-lab"],
+            dest,
+            harnesses=[harness],
+            allow_private=True,
+        )
+        target = dest / HARNESS_OUTPUT[harness]
+        assert target.is_file(), harness
+        text = target.read_text(encoding="utf-8")
+        assert "PrivateLabMarker" in text
+        assert PCTX_PRIVATE_HEADER in text
+        assert (dest / ".gitignore").read_text(encoding="utf-8") == "*\n"
+        assert written
+        assert dest_git_free(dest)
+
+    dest = tmp_path / "out-workdir"
+    pull_projects(jordan, ["private-lab"], dest, allow_private=True)
+    agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
+    assert "PrivateLabMarker" in agents
+    assert PCTX_PRIVATE_HEADER in agents
+    assert (dest / "CLAUDE.md").is_file()
+    assert (dest / ".cursor" / "rules" / "portable-context.md").is_file()
+
+
+def dest_git_free(dest: Path) -> bool:
+    current = dest.resolve()
+    for candidate in (current, *current.parents):
+        if (candidate / ".git").exists():
+            return False
+    return True
+
+
+def test_cli_allow_private_warns_and_writes(
+    jordan: Path, tmp_path: Path
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    dest = tmp_path / "cli-out"
+    result = CliRunner().invoke(
+        main,
+        [
+            "pull",
+            "private-lab",
+            "--path",
+            str(jordan),
+            "--allow-private",
+            "--harness",
+            "claude-project",
+            "--dest",
+            str(dest),
+        ],
+    )
+    blob = _cli_blob(result)
+    assert result.exit_code == 0, blob
+    assert (dest / "claude-project" / "private-lab" / "instructions.md").is_file()
+    assert "private-lab" in blob
+    assert str(dest) in blob or dest.name in blob
+    assert "do not commit or share" in blob.lower() or "private" in blob.lower()
+
+
+def test_allow_private_requires_dest(jordan: Path) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    result = CliRunner().invoke(
+        main,
+        ["pull", "private-lab", "--path", str(jordan), "--allow-private"],
+    )
+    blob = _cli_blob(result).lower()
+    assert result.exit_code != 0
+    assert "--dest" in blob
+    cwd_agents = Path.cwd() / "AGENTS.md"
+    assert not cwd_agents.exists() or "PrivateLabMarker" not in cwd_agents.read_text(
+        encoding="utf-8"
+    )
+
+
+def test_allow_private_refuses_git_working_tree(jordan: Path, tmp_path: Path) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    repo = tmp_path / "worktree"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    dest = repo / "out"
+    with pytest.raises(BundleError, match="git working tree"):
+        pull_projects(
+            jordan, ["private-lab"], dest, allow_private=True, harnesses=["claude-project"]
+        )
+    assert not dest.exists()
+    result = CliRunner().invoke(
+        main,
+        [
+            "pull",
+            "private-lab",
+            "--path",
+            str(jordan),
+            "--allow-private",
+            "--dest",
+            str(dest),
+        ],
+    )
+    assert result.exit_code != 0
+    assert "git working tree" in _cli_blob(result).lower()
+    assert not dest.exists()
+
+
+def test_allow_private_refuses_symlink_dest(jordan: Path, tmp_path: Path) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    real = tmp_path / "real-out"
+    real.mkdir()
+    link = tmp_path / "link-out"
+    link.symlink_to(real)
+    with pytest.raises(BundleError, match="symlink"):
+        pull_projects(jordan, ["private-lab"], link, allow_private=True)
+    assert not (real / "AGENTS.md").exists()
+    wrap = tmp_path / "wrap"
+    wrap.symlink_to(real)
+    nested = wrap / "nested"
+    with pytest.raises(BundleError, match="symlink"):
+        pull_projects(jordan, ["private-lab"], nested, allow_private=True)
+    assert not nested.exists()
+
+
+def test_allow_private_refuses_dest_inside_instance(jordan: Path) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    dest = jordan / "private-out"
+    with pytest.raises(BundleError, match="instance repo"):
+        pull_projects(jordan, ["private-lab"], dest, allow_private=True)
+    assert not dest.exists()
+
+
+def test_allow_private_still_refuses_deny_projects(jordan: Path, tmp_path: Path) -> None:
+    _write_project(jordan, "client-x", privacy="instance_only", body="ClientXMarker")
+    cfg = yaml.safe_load((jordan / "context.yaml").read_text(encoding="utf-8"))
+    cfg.setdefault("privacy", {})["deny_projects"] = ["client-x"]
+    (jordan / "context.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    dest = tmp_path / "deny-out"
+    with pytest.raises(BundleError, match="denied"):
+        pull_projects(jordan, ["client-x"], dest, allow_private=True)
+    assert "ClientXMarker" not in _blob(dest)
+
+
+def test_allow_private_scan_finding_writes_nothing(jordan: Path, tmp_path: Path) -> None:
+    token = "sk-proj-" + ("abcd" * 8)
+    _write_project(
+        jordan,
+        "private-lab",
+        privacy="instance_only",
+        body=f"PrivateLabMarker {token}",
+    )
+    dest = tmp_path / "scan-out"
+    with pytest.raises(BundleError, match="privacy scan failed"):
+        pull_projects(
+            jordan, ["private-lab"], dest, allow_private=True, harnesses=["grok"]
+        )
+    assert not dest.exists() or not any(dest.rglob("*"))
+
+
+def test_allow_private_omits_unnamed_attached_instance_only(
+    jordan: Path, tmp_path: Path
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    man = jordan / "projects" / "atlas" / "manifest.yaml"
+    data = yaml.safe_load(man.read_text(encoding="utf-8"))
+    data["attach"] = ["private-lab"]
+    man.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    dest = tmp_path / "attach-out"
+    pull_projects(jordan, ["atlas"], dest, allow_private=True)
+    blob = _blob(dest)
+    assert "PrivateLabMarker" not in blob
+    assert "omitted" in blob.lower()
+
+    dest2 = tmp_path / "attach-named"
+    pull_projects(jordan, ["atlas", "private-lab"], dest2, allow_private=True)
+    named = _blob(dest2)
+    assert "PrivateLabMarker" in named
+
+
+def test_without_flag_instance_only_still_refused(jordan: Path, tmp_path: Path) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    dest = tmp_path / "no-flag"
+    with pytest.raises(BundleError, match="privacy: public_ok"):
+        pull_projects(jordan, ["private-lab"], dest)
+    result = CliRunner().invoke(
+        main,
+        ["pull", "private-lab", "--path", str(jordan), "--dest", str(dest)],
+    )
+    assert result.exit_code != 0
+    assert "instance_only" in _cli_blob(result)
+
+
+def test_allow_private_cannot_be_set_by_config_or_env(
+    jordan: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    cfg_path = jordan / "context.yaml"
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    cfg["allow_private"] = True
+    cfg.setdefault("privacy", {})["allow_private"] = True
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    monkeypatch.setenv("PCTX_ALLOW_PRIVATE", "1")
+    monkeypatch.setenv("ALLOW_PRIVATE", "1")
+    dest = tmp_path / "cfg-out"
+    result = CliRunner().invoke(
+        main,
+        ["pull", "private-lab", "--path", str(jordan), "--dest", str(dest)],
+    )
+    assert result.exit_code != 0
+    assert "instance_only" in _cli_blob(result)
+    help_text = CliRunner().invoke(main, ["pull", "--help"]).output
+    assert "--allow-private" in help_text
+    assert "PCTX_ALLOW_PRIVATE" not in help_text
+
+
+def test_http_mcp_still_refuses_instance_only(jordan: Path) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    with _client(jordan) as client:
+        _session(client)
+        refused = _rpc(
+            client,
+            "tools/call",
+            {"name": "get_project_context", "arguments": {"project": "private-lab"}},
+            id=11,
+        )
+        blob = str(refused).lower()
+        assert "instance_only" in blob or "error" in blob or "isError" in str(refused)
+        assert "PrivateLabMarker" not in str(refused)
+    local = get_project_context(jordan, "private-lab")
+    assert "PrivateLabMarker" in local["rendered"]
+    assert PCTX_PRIVATE_HEADER not in local["rendered"]
+
+
+def test_allow_private_keeps_existing_gitignore(jordan: Path, tmp_path: Path) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    dest = tmp_path / "has-ignore"
+    dest.mkdir()
+    (dest / ".gitignore").write_text("keep-me\n", encoding="utf-8")
+    pull_projects(
+        jordan, ["private-lab"], dest, allow_private=True, harnesses=["grok-bot"]
+    )
+    assert (dest / ".gitignore").read_text(encoding="utf-8") == "keep-me\n"
+
+
+def test_allow_private_refused_pull_cleans_stale_outputs(
+    jordan: Path, tmp_path: Path
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    dest = tmp_path / "stale-out"
+    pull_projects(
+        jordan,
+        ["private-lab"],
+        dest,
+        harnesses=["claude-project"],
+        allow_private=True,
+    )
+    user = dest / "claude-project" / "private-lab" / "keep.md"
+    user.write_text("KeepMeXYZ\n", encoding="utf-8")
+    cfg = yaml.safe_load((jordan / "context.yaml").read_text(encoding="utf-8"))
+    cfg.setdefault("privacy", {})["deny_projects"] = ["private-lab"]
+    (jordan / "context.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    with pytest.raises(BundleError, match="denied"):
+        pull_projects(
+            jordan,
+            ["private-lab"],
+            dest,
+            harnesses=["claude-project"],
+            allow_private=True,
+        )
+    assert not (dest / "claude-project" / "private-lab" / "instructions.md").exists()
+    assert user.is_file()
