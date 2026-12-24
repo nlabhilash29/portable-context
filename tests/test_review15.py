@@ -28,11 +28,9 @@ def test_quoted_backslash_continuation_is_a_value() -> None:
     for line in (
         "Reset your pass" + "word:\\" + "\nOpen Settings and choose Security.",
         "pass" + "word: \\" + "\nnext paragraph",
+        "- Pass" + "word:\\" + "\n  stored in the vault",
     ):
         assert findings_from_text(dummy, line) == [], line
-    _assert_flagged(
-        "- Pass" + "word:\\" + "\n  stored in the vault", "stored in the vault"
-    )
     # Accepted tradeoff: unquoted lowercase passphrase after a backslash
     # continuation is not treated as a value (no credential-like token).
     assert findings_from_text(dummy, "pass" + "word:\\" + "\nhunter two") == []

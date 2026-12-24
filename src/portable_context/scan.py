@@ -302,10 +302,13 @@ PASSWORD_KEY_LINE_RE = re.compile(
             _ASSIGN_QUOT,
             r")?",
             r"(?:",
-            r"[ \t]{0,10}(?::=|:)[ \t]{0,10}(?P<block>[|>](?:[1-9][0-9]?[-+]?|[-+][1-9]?[0-9]?|[-+])?)?",
+            r"[ \t]{0,10}(?::=|:)[ \t]{0,10}"
+            r"(?:(?:[&*][A-Za-z0-9_-]+|!!?[A-Za-z0-9_-]+)[ \t]+)*"
+            r"(?P<block>[|>](?:[1-9][0-9]?[-+]?|[-+][1-9]?[0-9]?|[-+])?)?",
             r"|[ \t]{0,10}(?P<eq>==|=)[ \t]{0,10}",
             r")",
-            r"[ \t]{0,10}(?:\\[ \t]*)?\r?$",
+            r"[ \t]{0,10}(?P<tail>\S.*?)?",
+            r"(?:\\[ \t]*)?\r?$",
         ]
     )
 )
@@ -1326,6 +1329,19 @@ def _password_token(match: re.Match[str], text: str | None = None) -> tuple[str,
     return "", False, end
 
 
+def _key_column(line: str) -> int:
+    """Column of the key, after an optional YAML ``- `` sequence marker."""
+    i = 0
+    n = len(line)
+    while i < n and line[i] in " \t":
+        i += 1
+    if i < n and line[i] == "-" and (i + 1 == n or line[i + 1] in " \t"):
+        i += 1
+        while i < n and line[i] in " \t":
+            i += 1
+    return i
+
+
 def _iter_phys_lines(text: str, start: int):
     pos = start
     n = len(text)
@@ -1342,9 +1358,20 @@ def _iter_phys_lines(text: str, start: int):
 
 
 def _is_fence_mark(value: str) -> bool:
-    """True for a line that is only backticks or tildes (``` / ~~~)."""
+    """Fence opener/closer: the marker, optionally plus one plain info word."""
     s = value.strip().strip("'\"")
-    return len(s) >= 3 and set(s) <= {"`", "~"}
+    parts = s.split()
+    if not parts:
+        return False
+    mark = parts[0]
+    if len(mark) < 3 or not set(mark) <= {"`", "~"}:
+        return False
+    if len(parts) == 1:
+        return True
+    if len(parts) != 2:
+        return False
+    word = parts[1]
+    return bool(word.isascii() and word.isalpha() and not _word_is_credential_like(word))
 
 
 def _is_seq_item_line(stripped: str) -> bool:
@@ -1382,14 +1409,13 @@ def _is_body_placeholder_or_fence(value: str) -> bool:
 
 
 class _OpenBody:
-    __slots__ = ("key_indent", "started", "first_live", "last_end", "fence_mark", "continued")
+    __slots__ = ("key_indent", "started", "first_live", "last_end", "continued")
 
     def __init__(self, key_indent: int, *, continued: bool = False) -> None:
         self.key_indent = key_indent
         self.started = False
         self.first_live: int | None = None
         self.last_end: int | None = None
-        self.fence_mark: str | None = None
         self.continued = continued
 
 
@@ -1397,19 +1423,6 @@ def _add_body_line(item: _OpenBody, ls: int, le: int, stripped: str) -> None:
     item.started = True
     item.last_end = le
     core = _body_line_core(stripped)
-    if item.fence_mark:
-        if (
-            _is_fence_mark(core)
-            and core[0] == item.fence_mark[0]
-            and len(core) >= len(item.fence_mark)
-        ):
-            item.fence_mark = None
-        elif not _is_body_placeholder_or_fence(core) and item.first_live is None:
-            item.first_live = ls
-        return
-    if _is_fence_mark(core):
-        item.fence_mark = core
-        return
     if not _is_body_placeholder_or_fence(core):
         if item.first_live is None:
             item.first_live = ls
@@ -1454,12 +1467,6 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
     for ls, le, nxt, indent, stripped in recs:
         while stack:
             top = stack[-1]
-            if top.fence_mark:
-                if not stripped:
-                    top.last_end = nxt
-                    break
-                _add_body_line(top, ls, le, stripped)
-                break
             if not stripped:
                 if top.started:
                     top.last_end = nxt
@@ -1468,28 +1475,49 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
             if indent > top.key_indent:
                 _add_body_line(top, ls, le, stripped)
                 break
-            if is_hash:
+            if is_hash or (
+                not top.started and _is_fence_mark(_body_line_core(stripped))
+            ):
                 if top.started:
                     _add_body_line(top, ls, le, stripped)
                 break
+            core = _body_line_core(stripped)
+            same_indent_cred = (
+                core
+                and " " not in core
+                and "\t" not in core
+                and _word_is_credential_like(core)
+            )
             if indent == top.key_indent and (
                 _is_seq_item_line(stripped)
                 or (
                     top.continued
                     and _looks_like_continued_value(stripped)
                 )
-                or _is_fence_mark(_body_line_core(stripped))
+                or same_indent_cred
             ):
                 _add_body_line(top, ls, le, stripped)
                 break
             _close_body(stack.pop(), stack, spans)
-        if stack and stack[-1].fence_mark:
-            continue
-        if stripped and PASSWORD_KEY_LINE_RE.search(stripped) is not None:
-            if _PY_CTRL_LINE.match(text[ls:le]) is None:
+        m = PASSWORD_KEY_LINE_RE.search(stripped) if stripped else None
+        if m is not None and _PY_CTRL_LINE.match(text[ls:le]) is None:
+            tail = (m.group("tail") or "").strip()
+            if tail.endswith("\\"):
+                tail = tail[:-1].rstrip()
+            quoted = bool(tail) and tail[0] in {"'", '"'} and tail[-1:] == tail[0]
+            open_body = (
+                not tail
+                or m.group("block") is not None
+                or _is_body_placeholder_or_fence(tail)
+                or _password_skip_kind(
+                    tail, fullkey=m.group("fullkey") or "", quoted=quoted
+                )
+                is not None
+            )
+            if open_body:
                 stack.append(
                     _OpenBody(
-                        indent,
+                        _key_column(text[ls:le]),
                         continued=text[ls:le].rstrip().endswith("\\"),
                     )
                 )
@@ -1598,6 +1626,15 @@ def _collect_spans(
             cut = window_cuts_match(match)
             has_rest_cred = first_rest is not None or cut
             if token == "\\" and not has_rest_cred:
+                continue
+            # JSON-escaped newline then a redacted span: unescaped view owns it.
+            if token.strip().strip("'\"").startswith("[REDACTED:") and (
+                "\\n" in token or "\\r" in token
+            ):
+                continue
+            # Value after a JSON-escaped newline: the unescaped walker owns it.
+            # Keep matches whose token itself contains an escaped newline.
+            if ("\\n" in raw or "\\r" in raw) and "\\n" not in token and "\\r" not in token:
                 continue
             if "\n" in raw or "\\n" in raw:
                 if token == "-" or _MAPPING_CHILD_RE.match(token):
@@ -1804,7 +1841,19 @@ def sensitive_spans(
         for start, end, rule in _sensitive_one(unesc, extra):
             if start < 0 or end > last:
                 continue
-            spans.append((orig_map[start], orig_map[end], rule))
+            ostart = orig_map[start]
+            oend = orig_map[end]
+            # If the span starts on a decoded JSON newline/tab, leave the
+            # ``\\n`` / ``\\t`` in the original so a second pass stays stable.
+            if (
+                start < len(unesc)
+                and unesc[start] in "\n\r\t"
+                and ostart + 1 < len(text)
+                and text[ostart] == "\\"
+                and text[ostart + 1] in "nrt"
+            ):
+                ostart += 2
+            spans.append((ostart, oend, rule))
     return _collapse_spans(spans)
 
 

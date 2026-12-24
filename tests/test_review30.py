@@ -70,7 +70,7 @@ def test_sequence_item_continuation_lines_are_body() -> None:
 
 
 def test_more_indented_prose_after_password_key_is_flagged() -> None:
-    _assert_flagged("- Pass" + "word:\\\n  stored in the vault", "stored in the vault")
+    _assert_flagged("- Pass" + "word:\\\n    stored in the vault", "stored in the vault")
 
 
 def test_explicit_indent_digit_block_headers() -> None:

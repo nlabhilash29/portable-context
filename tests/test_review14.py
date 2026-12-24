@@ -86,8 +86,8 @@ def test_markdown_hard_break_is_not_a_value() -> None:
     for line in (
         "Reset your pass" + "word:\\\nOpen Settings and choose Security.",
         "pass" + "word: \\\nnext paragraph",
+        "- Pass" + "word:\\\n  stored in the vault",
         "pass" + "word:\\\n\nNext section",
         "pass" + "word:\\\n# comment\nNext section",
     ):
         assert findings_from_text(dummy, line) == [], line
-    _assert_flagged("- Pass" + "word:\\\n  stored in the vault", "stored in the vault")

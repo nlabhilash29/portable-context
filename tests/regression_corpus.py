@@ -508,7 +508,21 @@ def _positive() -> list[str]:
         "pass" + "word:\n  - required",
         "pass" + "word:\n  - optional",
         "pass" + "word:\n- required",
-        "- Pass" + "word:\\\n  stored in the vault",
+        "- Pass" + "word:\\\n    stored in the vault",
+        # review 31 addendum
+        "pass" + "word: &a |\n  swordfish",
+        "pass" + "word: !!str |\n  swordfish",
+        "pass" + "word: |2-\n  swordfish",
+        "pass" + "word: >2+\n  swordfish",
+        "pass" + "word: n/a\n  swordfish",
+        "pass" + 'word: "n/a"\n  swordfish',
+        "pass" + "word: null\n  swordfish",
+        "pass" + "word: |\n  ```swordfish",
+        "pass" + "word: |\n  ~~~swordfish",
+        "pass" + "word: |\n  ``` " + _LEAK,
+        "pass" + "word: |\n  user:\n  swordfish",
+        "pass" + "word: >\n  note:\n  swordfish",
+        "pass" + "word:\n  inner:\n    swordfish",
     ]
 
 
@@ -599,6 +613,7 @@ def _benign() -> list[str]:
         "pass" + "word: required. Then continue.",
         "Reset your pass" + "word:\\\nOpen Settings and choose Security.",
         "pass" + "word: \\\nnext paragraph",
+        "- Pass" + "word:\\\n  stored in the vault",
         "pass" + "word:\\\n\nNext section",
         "pass" + "word:\\\n# comment\nNext section",
         "pass" + "word: null, timeout: 30",
