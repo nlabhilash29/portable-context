@@ -1950,12 +1950,10 @@ def _sensitive_one(
         end = _phys_line_end(stripped, i)
         max_len = max(max_len, end - i)
         i = end + 1 if end < n and stripped[end] == "\n" else n
-    # Short files, or short *lines* with no markers, stay one collect so a
-    # JSON-unescaped CR is still one leftover line. Marker-heavy fixpoint
-    # output walks physical lines and skips marker-only rows.
-    if max_len <= LINE_SCAN_LIMIT and (
-        "[REDACTED:" not in stripped or n <= LINE_SCAN_LIMIT
-    ):
+    # One collect while every physical line is under the window limit, even
+    # when the document is large and already contains ``[REDACTED:…]``.
+    # Per-line walking drops next-line password / OTP / API-key values.
+    if max_len <= LINE_SCAN_LIMIT:
         raw = _collect_spans(
             stripped, extra=extra, uuid_hex=uuid_hex_s, origin=0, mode="single"
         )
@@ -2016,10 +2014,6 @@ def sensitive_spans(
 ) -> list[tuple[int, int, str]]:
     """One rule set for tree scan, redact(), and scan_proposal_text()."""
     extra = extra or []
-    if not extra and "[REDACTED:" in text:
-        peeled = _REDACTED_ANYWHERE_RE.sub("", text)
-        if not peeled.strip() or _peeled_has_no_span_shape(peeled):
-            return []
     spans = _sensitive_one(text, extra)
     view = _json_ws_view(text)
     if view is not None:
@@ -2090,6 +2084,12 @@ def _redact_until_stable(
     for _ in range(_REDACT_FIXPOINT_CAP - 1):
         if cur == text:
             break
+        # Extra passes only. First pass still scans leftover cards/OTP next
+        # to existing markers. Digit-only leftover after peel cannot match.
+        if not extra and "[REDACTED:" in cur:
+            peeled = _REDACTED_ANYWHERE_RE.sub("", cur)
+            if not peeled.strip() or _peeled_has_no_span_shape(peeled):
+                break
         spans = sensitive_spans(cur, extra=extra)
         if not spans:
             break
