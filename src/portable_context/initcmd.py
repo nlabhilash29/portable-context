@@ -38,11 +38,11 @@ def init_instance(
     repo: str | None = None,
     force: bool = False,
 ) -> Path:
-    dest = (dest or default_home()).expanduser().resolve()
-    if dest.exists():
-        from portable_context.bundle import refuse_symlinks
+    dest = (dest or default_home()).expanduser()
+    from portable_context.bundle import refuse_symlinks
 
-        refuse_symlinks(dest)
+    refuse_symlinks(dest)
+    dest = dest.resolve()
     if dest.exists() and any(dest.iterdir()) and not force:
         raise SystemExit(f"refusing to init into non-empty directory {dest} (pass --force to overwrite template files)")
     dest.mkdir(parents=True, exist_ok=True)
@@ -87,6 +87,18 @@ def _template_rel_paths() -> list[str]:
     )
 
 
+def _run_git(path: Path, args: list[str], *, fail: str) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(
+        ["git", "-C", str(path), *args],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout or fail).strip()
+        raise SystemExit(f"{fail}: {err}")
+    return result
+
+
 def _ensure_initial_commit(path: Path) -> None:
     head = subprocess.run(
         ["git", "-C", str(path), "rev-parse", "HEAD"],
@@ -103,19 +115,14 @@ def _ensure_initial_commit(path: Path) -> None:
             "privacy scan failed before initial commit:\n"
             + "\n".join(f.format() for f in findings)
         )
-    subprocess.run(["git", "-C", str(path), "init"], capture_output=True)
+    _run_git(path, ["init"], fail="git init failed")
     for rel in _template_rel_paths():
         target = path / rel
         if target.is_file():
-            subprocess.run(
-                ["git", "-C", str(path), "add", "--", rel],
-                capture_output=True,
-            )
-    subprocess.run(
+            _run_git(path, ["add", "--", rel], fail=f"git add failed: {rel}")
+    _run_git(
+        path,
         [
-            "git",
-            "-C",
-            str(path),
             "-c",
             "user.email=pctx@example.com",
             "-c",
@@ -124,8 +131,7 @@ def _ensure_initial_commit(path: Path) -> None:
             "-m",
             "Initial portable-context instance",
         ],
-        capture_output=True,
-        text=True,
+        fail="git commit failed",
     )
 
 

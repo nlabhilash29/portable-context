@@ -65,13 +65,15 @@ def import_conversation(
     Never writes concepts. Tag with ``project:``. Used when the harness has no
     remote ``propose_update`` (ChatGPT / Grok Projects file uploads).
     """
-    instance_root = Path(instance_root).expanduser().resolve()
-    source = Path(source).expanduser().resolve()
-    if not source.is_file():
-        raise ValueError(f"import source is not a file: {source}")
+    instance_root = Path(instance_root).expanduser()
+    source = Path(source).expanduser()
     from portable_context.bundle import is_denied_slug, refuse_symlinks
 
     refuse_symlinks(instance_root)
+    instance_root = instance_root.resolve()
+    source = source.resolve()
+    if not source.is_file():
+        raise ValueError(f"import source is not a file: {source}")
 
     slug = (project or "").strip()
     if not slug:
@@ -114,7 +116,9 @@ def propose(
 ) -> Path:
     from portable_context.bundle import refuse_symlinks
 
-    refuse_symlinks(Path(instance_root).expanduser().resolve())
+    instance_root = Path(instance_root).expanduser()
+    refuse_symlinks(instance_root)
+    instance_root = instance_root.resolve()
     now = datetime.now(timezone.utc)
     stamp = now.strftime("%Y-%m-%dT%H%M")
     harness = harness or "manual"
@@ -185,7 +189,9 @@ def apply_proposal(
 ) -> Path:
     from portable_context.bundle import refuse_symlinks
 
-    refuse_symlinks(Path(instance_root).expanduser().resolve())
+    instance_root = Path(instance_root).expanduser()
+    refuse_symlinks(instance_root)
+    instance_root = instance_root.resolve()
     raw = proposal_path.read_text(encoding="utf-8")
     meta, body = split_frontmatter(raw)
     errors = validate_frontmatter(meta, inbox=True)
@@ -325,7 +331,9 @@ def _inbox_sort_key(path: Path) -> tuple[str, str, int]:
 def list_inbox(instance_root: Path, *, project: str | None = None) -> list[Path]:
     from portable_context.bundle import refuse_symlinks
 
-    refuse_symlinks(Path(instance_root).expanduser().resolve())
+    instance_root = Path(instance_root).expanduser()
+    refuse_symlinks(instance_root)
+    instance_root = instance_root.resolve()
     folder = instance_root / "inbox"
     if not folder.is_dir():
         return []

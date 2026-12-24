@@ -14,10 +14,13 @@ from portable_context.scan import load_extra_patterns, redact, redact_data
 
 
 def _valid_instance(path: Path) -> Path | None:
-    candidate = Path(path).expanduser().resolve()
-    if (candidate / "context.yaml").is_file():
-        return candidate
-    return None
+    from portable_context.bundle import refuse_symlinks
+
+    raw = Path(path).expanduser()
+    if not (raw / "context.yaml").is_file():
+        return None
+    refuse_symlinks(raw)
+    return raw.resolve()
 
 
 def resolve_instance(path: Path | None = None) -> Path | None:

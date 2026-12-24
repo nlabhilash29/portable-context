@@ -32,10 +32,11 @@ def install(
     with_hooks: bool = True,
 ) -> list[Path]:
     home = (Path(home).expanduser() if home else Path.home()).resolve()
-    instance_root = Path(instance_root).expanduser().resolve()
+    instance_root = Path(instance_root).expanduser()
     from portable_context.bundle import refuse_symlinks
 
     refuse_symlinks(instance_root)
+    instance_root = instance_root.resolve()
     compile_instance(instance_root)
 
     for h in harnesses:

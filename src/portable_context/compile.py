@@ -246,7 +246,9 @@ def core_markdown(root: Path) -> str:
     """Compile CORE from the live instance in memory. Never reads CORE.md from disk."""
     from portable_context.bundle import refuse_symlinks
 
-    refuse_symlinks(Path(root))
+    root = Path(root).expanduser()
+    refuse_symlinks(root)
+    root = root.resolve()
     instance = load_instance(root)
     errors = validate_instance(instance)
     if errors:
@@ -265,7 +267,9 @@ def core_markdown(root: Path) -> str:
 def compile_instance(root: Path) -> dict[str, Path]:
     from portable_context.bundle import refuse_symlinks
 
-    refuse_symlinks(Path(root))
+    root = Path(root).expanduser()
+    refuse_symlinks(root)
+    root = root.resolve()
     instance = load_instance(root)
     errors = validate_instance(instance)
     if errors:

@@ -38,22 +38,33 @@ from portable_context.install_spec import pip_git_spec
 from portable_context.scan import default_public_root, scan_tree
 
 
+def _refuse_unresolved(path: Path) -> Path:
+    from portable_context.bundle import refuse_symlinks
+
+    raw = Path(path).expanduser()
+    try:
+        refuse_symlinks(raw)
+    except BundleError as exc:
+        raise click.ClickException(str(exc)) from exc
+    return raw
+
+
 def _instance_path(path: Path | None) -> Path:
     if path:
-        return Path(path).expanduser().resolve()
+        return _refuse_unresolved(path).resolve()
     import os
 
     env_path = os.environ.get("PCTX_PATH")
     if env_path:
-        candidate = Path(env_path).expanduser().resolve()
+        candidate = _refuse_unresolved(Path(env_path)).resolve()
         if (candidate / "context.yaml").is_file():
             return candidate
-    home = default_home()
+    home = Path(default_home()).expanduser()
     if (home / "context.yaml").is_file():
-        return home
+        return _refuse_unresolved(home).resolve()
     cwd = Path.cwd()
     if (cwd / "context.yaml").is_file():
-        return cwd
+        return _refuse_unresolved(cwd).resolve()
     raise click.ClickException("no instance found; pass --path or set PCTX_HOME / run from an instance directory")
 
 
@@ -119,7 +130,7 @@ def pull(
     """With slugs: write those bundles into --dest. With no args: clone/fetch + global install."""
     if slugs:
         root = _instance_path(Path(instance_path) if instance_path else None)
-        target = Path(dest).expanduser().resolve() if dest else Path.cwd()
+        target = Path(dest).expanduser() if dest else Path.cwd()
         try:
             written = pull_projects(
                 root,
@@ -209,7 +220,7 @@ def install_cmd(
 @click.option("--public", is_flag=True, help="Public-repo policy (name/employer denylist, examples/).")
 def scan(root: str | None, public: bool) -> None:
     """Privacy scanner (regex, entropy, denylist). No LLM."""
-    target = Path(root).expanduser().resolve() if root else (default_public_root() if public else Path.cwd())
+    target = Path(root).expanduser() if root else (default_public_root() if public else Path.cwd())
     try:
         findings = scan_tree(target, public=public)
     except (ValueError, BundleError) as exc:

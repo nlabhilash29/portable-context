@@ -52,7 +52,7 @@ SEARCH_CAP = 20
 
 def scan_payload(instance_root: Path, label: str, value: Any) -> Any:
     """Fail closed: every MCP response is scanned before it leaves the process."""
-    root = Path(instance_root).expanduser().resolve()
+    root = _instance_root(instance_root)
     extra = load_extra_patterns(root)
     if isinstance(value, (dict, list)):
         text = json.dumps(value, default=str)
@@ -107,9 +107,14 @@ def _concept_visible(root: Path, concept: Concept, allowed: set[str] | None) -> 
     return slug in allowed
 
 
-def list_projects(instance_root: Path, *, http: bool = False) -> list[dict[str, Any]]:
-    root = Path(instance_root).expanduser().resolve()
+def _instance_root(instance_root: Path) -> Path:
+    root = Path(instance_root).expanduser()
     refuse_symlinks(root)
+    return root.resolve()
+
+
+def list_projects(instance_root: Path, *, http: bool = False) -> list[dict[str, Any]]:
+    root = _instance_root(instance_root)
     out: list[dict[str, Any]] = []
     for slug in list_project_slugs(root):
         manifest = load_manifest(root, slug)
@@ -132,8 +137,7 @@ def list_projects(instance_root: Path, *, http: bool = False) -> list[dict[str, 
 def get_project_context(
     instance_root: Path, project: str, *, http: bool = False
 ) -> dict[str, Any]:
-    root = Path(instance_root).expanduser().resolve()
-    refuse_symlinks(root)
+    root = _instance_root(instance_root)
     if is_denied_slug(root, project):
         raise PermissionError(f"project {project!r} is denied")
     if project not in list_project_slugs(root, include_denied=True):
@@ -186,8 +190,7 @@ def _observations(body: str) -> str:
 
 def get_core(instance_root: Path) -> str:
     """Return CORE compiled in memory from the live instance. Never reads CORE.md."""
-    root = Path(instance_root).expanduser().resolve()
-    refuse_symlinks(root)
+    root = _instance_root(instance_root)
     return core_markdown(root)
 
 
@@ -201,8 +204,7 @@ def search_context(
     http: bool = False,
 ) -> list[dict[str, Any]]:
     """Case-insensitive search over titles, tags, and Observations. Capped."""
-    root = Path(instance_root).expanduser().resolve()
-    refuse_symlinks(root)
+    root = _instance_root(instance_root)
     needle = (query or "").strip().lower()
     if not needle:
         return []
@@ -257,8 +259,7 @@ def read_note(
     http: bool = False,
 ) -> str:
     """Read a parsed concept by id, permalink, or exact concept-file path."""
-    root = Path(instance_root).expanduser().resolve()
-    refuse_symlinks(root)
+    root = _instance_root(instance_root)
     token = (permalink or "").strip()
     if not token:
         raise ValueError("permalink is required")
@@ -313,8 +314,7 @@ def propose_update(
     project: str | None = None,
 ) -> Path:
     """Write a schema-valid inbox proposal. Secrets/PII are redacted at write. Never applies."""
-    root = Path(instance_root).expanduser().resolve()
-    refuse_symlinks(root)
+    root = _instance_root(instance_root)
     if project and is_denied_slug(root, project):
         raise PermissionError(f"project {project!r} is denied")
     meta = {

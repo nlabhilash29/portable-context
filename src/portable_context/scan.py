@@ -2230,10 +2230,11 @@ def _is_blocked_binary(path: Path) -> bool:
 
 
 def scan_tree(root: Path, *, public: bool = False) -> list[Finding]:
-    root = Path(root).expanduser().resolve()
+    root = Path(root).expanduser()
     from portable_context.bundle import refuse_symlinks
 
     refuse_symlinks(root)
+    root = root.resolve()
     findings: list[Finding] = []
     denylist = load_denylist() if public else []
     extra = load_extra_patterns(root)
