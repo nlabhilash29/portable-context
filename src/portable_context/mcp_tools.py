@@ -3,17 +3,35 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 from portable_context.bundle import (
     deny_projects,
+    is_path_ignored,
     knowledge_index,
     list_project_slugs,
     load_manifest,
     project_slug_for,
     render_bundle_markdown,
+    visible_attach,
 )
+
+INSTANCE_ONLY_HTTP_ENV = "PCTX_MCP_SERVE_INSTANCE_ONLY"
+
+
+def _http_serves_instance_only() -> bool:
+    return os.environ.get(INSTANCE_ONLY_HTTP_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _refuse_instance_only(http: bool, privacy: str) -> bool:
+    return bool(http) and privacy == "instance_only" and not _http_serves_instance_only()
 from portable_context.compile import compile_instance
 from portable_context.concept import (
     GENERATED_DIR_NAMES,
@@ -47,21 +65,38 @@ def scan_payload(instance_root: Path, label: str, value: Any) -> Any:
     return value
 
 
-def _allowed_slugs(root: Path, project: str | None, *, allow_cross_project: bool) -> set[str] | None:
+def _allowed_slugs(
+    root: Path,
+    project: str | None,
+    *,
+    allow_cross_project: bool,
+    http: bool = False,
+) -> set[str] | None:
     """None means shared-core only. A set means those bundle slugs plus core."""
     denied = deny_projects(root)
     if allow_cross_project:
-        return set(list_project_slugs(root))
+        slugs = set(list_project_slugs(root))
+        if http and not _http_serves_instance_only():
+            slugs = {s for s in slugs if load_manifest(root, s).privacy != "instance_only"}
+        return slugs
     if not project:
         return None
     if project in denied:
         raise PermissionError(f"project {project!r} is denied")
     if project not in list_project_slugs(root, include_denied=True):
         raise FileNotFoundError(f"unknown project {project!r}")
+    if _refuse_instance_only(http, load_manifest(root, project).privacy):
+        raise PermissionError(
+            f"project {project!r} is instance_only; HTTP MCP refuses it unless "
+            f"{INSTANCE_ONLY_HTTP_ENV} is set"
+        )
     allowed = {project}
     for extra in load_manifest(root, project).attach:
-        if extra not in denied:
-            allowed.add(extra)
+        if extra in denied:
+            continue
+        if _refuse_instance_only(http, load_manifest(root, extra).privacy):
+            continue
+        allowed.add(extra)
     return allowed
 
 
@@ -74,23 +109,30 @@ def _concept_visible(root: Path, concept: Concept, allowed: set[str] | None) -> 
     return slug in allowed
 
 
-def list_projects(instance_root: Path) -> list[dict[str, Any]]:
+def list_projects(instance_root: Path, *, http: bool = False) -> list[dict[str, Any]]:
     root = Path(instance_root).expanduser().resolve()
     out: list[dict[str, Any]] = []
     for slug in list_project_slugs(root):
         manifest = load_manifest(root, slug)
+        attach = visible_attach(root, list(manifest.attach))
+        if http and not _http_serves_instance_only():
+            attach = [
+                a for a in attach if load_manifest(root, a).privacy != "instance_only"
+            ]
         out.append(
             {
                 "slug": slug,
                 "title": manifest.title,
                 "privacy": manifest.privacy,
-                "attach": list(manifest.attach),
+                "attach": attach,
             }
         )
     return out
 
 
-def get_project_context(instance_root: Path, project: str) -> dict[str, Any]:
+def get_project_context(
+    instance_root: Path, project: str, *, http: bool = False
+) -> dict[str, Any]:
     root = Path(instance_root).expanduser().resolve()
     if _core_stale(root):
         compile_instance(root)
@@ -99,14 +141,36 @@ def get_project_context(instance_root: Path, project: str) -> dict[str, Any]:
     if project not in list_project_slugs(root, include_denied=True):
         raise FileNotFoundError(f"unknown project {project!r}")
     manifest = load_manifest(root, project)
+    if _refuse_instance_only(http, manifest.privacy):
+        raise PermissionError(
+            f"project {project!r} is instance_only; HTTP MCP refuses it unless "
+            f"{INSTANCE_ONLY_HTTP_ENV} is set"
+        )
     context_path = root / "projects" / project / "context.md"
-    body = context_path.read_text(encoding="utf-8") if context_path.is_file() else ""
+    if (
+        context_path.is_file()
+        and not context_path.is_symlink()
+        and not is_path_ignored(root, context_path)
+    ):
+        body = context_path.read_text(encoding="utf-8")
+    else:
+        body = ""
+    data = manifest.to_dict()
+    attach = visible_attach(root, list(manifest.attach))
+    if http and not _http_serves_instance_only():
+        attach = [a for a in attach if load_manifest(root, a).privacy != "instance_only"]
+    data["attach"] = attach
     return {
         "slug": project,
-        "manifest": manifest.to_dict(),
+        "manifest": data,
         "context": body,
         "knowledge": knowledge_index(root, project),
-        "rendered": render_bundle_markdown(root, [project], include_attached=True),
+        "rendered": render_bundle_markdown(
+            root,
+            [project],
+            include_attached=True,
+            allow_instance_only=not http or _http_serves_instance_only(),
+        ),
     }
 
 
@@ -157,13 +221,16 @@ def search_context(
     limit: int = SEARCH_CAP,
     project: str | None = None,
     allow_cross_project: bool = False,
+    http: bool = False,
 ) -> list[dict[str, Any]]:
     """Case-insensitive search over titles, tags, and Observations. Capped."""
     root = Path(instance_root).expanduser().resolve()
     needle = (query or "").strip().lower()
     if not needle:
         return []
-    allowed = _allowed_slugs(root, project, allow_cross_project=allow_cross_project)
+    allowed = _allowed_slugs(
+        root, project, allow_cross_project=allow_cross_project, http=http
+    )
     cap = max(1, min(int(limit), SEARCH_CAP))
     hits: list[dict[str, Any]] = []
     for concept in load_instance(root).concepts:
@@ -209,6 +276,7 @@ def read_note(
     *,
     project: str | None = None,
     allow_cross_project: bool = False,
+    http: bool = False,
 ) -> str:
     """Read a parsed concept by id, permalink, or exact concept-file path."""
     root = Path(instance_root).expanduser().resolve()
@@ -217,7 +285,9 @@ def read_note(
         raise ValueError("permalink is required")
     if _blocked_note_path(token):
         raise PermissionError(f"refusing to read {token!r}")
-    allowed = _allowed_slugs(root, project, allow_cross_project=allow_cross_project)
+    allowed = _allowed_slugs(
+        root, project, allow_cross_project=allow_cross_project, http=http
+    )
 
     concepts = load_concepts(root)
     for concept in concepts:

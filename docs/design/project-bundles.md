@@ -224,9 +224,12 @@ redacts-then-writes.
 1. `privacy.deny_projects: [client-x]` in `context.yaml` — those slugs are
    absent from `list_projects`, `pctx pull`, compile index, and MCP search.
 2. Instance `.pctxignore` and `projects/<slug>/.pctxignore` — gitignore
-   syntax; skipped by `load_concepts` / `scan_tree` / pull.
+   syntax; skipped by `load_concepts`, MCP reads, and pull/render only.
+   `scan_tree` never skips ignored paths.
 3. `privacy: instance_only` on a bundle manifest — may live in the private
-   git instance, never in a dest `AGENTS.md` or upload file.
+   git instance, never in a dest `AGENTS.md` or upload file. Attached
+   instance_only bundles are omitted from dest/HTTP export. Stdio MCP may
+   read them; HTTP MCP refuses unless `PCTX_MCP_SERVE_INSTANCE_ONLY` is set.
 4. Public denylist unchanged (`scanners/public-denylist.txt` synthetic;
    local + `PCTX_PUBLIC_DENYLIST` for real terms, gitignored).
 
@@ -271,7 +274,7 @@ global `pctx install` until slice 3.
    Enforce per-bundle byte caps. Tests: denied slug absent from pull/MCP;
    export refuse on findings; Core-only session cannot search Atlas.
 6. **Remote MCP.** Streamable-HTTP transport on the existing server:
-   `pctx mcp serve --http --port` (also `pctx mcp --http --port`). Same
+   `pctx mcp --http --port`. Same
    per-project tools. Auth: bearer from `PCTX_MCP_TOKEN`, constant-time
    compare, refuse when unset. OAuth is a follow-up (`docs/connectors.md`);
    the SDK's OAuth stack is not a small stdlib add-on. Annotations:

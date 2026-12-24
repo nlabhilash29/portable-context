@@ -103,11 +103,10 @@ def test_deny_projects_hidden_from_pull_mcp_compile(jordan: Path) -> None:
     assert search_context(jordan, "ClientXMarker", allow_cross_project=True) == []
 
 
-def test_pctxignore_skips_concepts_and_scan(jordan: Path) -> None:
+def test_pctxignore_skips_concepts_not_scan(jordan: Path) -> None:
     secret_note = jordan / "projects" / "atlas" / "knowledge" / "ignored-secret.md"
     secret_note.write_text(
-        "# Ignored\n\nThis file is ignored so the scanner never sees "
-        "a placeholder.\n",
+        "# Ignored\n\n" + "pass" "word: " "hunter2" "CorrectHorse" + "\n",
         encoding="utf-8",
     )
     (jordan / "projects" / "atlas" / ".pctxignore").write_text(
@@ -116,7 +115,7 @@ def test_pctxignore_skips_concepts_and_scan(jordan: Path) -> None:
     names = {c.path.name for c in load_concepts(jordan)}
     assert "ignored-secret.md" not in names
     findings = scan_tree(jordan)
-    assert not any("ignored-secret.md" in f.format() for f in findings)
+    assert any("ignored-secret.md" in f.format() for f in findings)
 
 
 def test_pull_positional_slugs_writes_dest(jordan: Path, tmp_path: Path) -> None:
@@ -376,6 +375,8 @@ def test_init_github_invokes_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         calls.append(list(cmd))
         from types import SimpleNamespace
 
+        if cmd and cmd[0] == "git" and "rev-parse" in cmd:
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr("portable_context.initcmd.shutil.which", lambda *_a, **_k: "/usr/bin/gh")
@@ -387,6 +388,8 @@ def test_init_github_invokes_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert result.exit_code == 0, result.output
     assert "created private GitHub repo you/my-context" in result.output
     assert any(c[:3] == ["gh", "repo", "create"] and "--private" in c for c in calls)
+    assert not any(c[0] == "git" and "add" in c and "-A" in c for c in calls)
+    assert any(c[0] == "git" and "add" in c and "--" in c for c in calls)
 
 
 def test_budgets_truncate(jordan: Path) -> None:
@@ -401,4 +404,4 @@ def test_budgets_truncate(jordan: Path) -> None:
     manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
     text = render_bundle_markdown(jordan, ["atlas"])
     assert "truncated" in text.lower()
-    assert len(text.encode("utf-8")) <= 400 + 40
+    assert len(text.encode("utf-8")) <= 400

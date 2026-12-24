@@ -261,7 +261,9 @@ def import_cmd(
     try:
         mapping = parse_import_map(list(maps), src) if maps else None
         extra = load_extra_patterns(root)
-        plans = plan_imports(src, slug=slug, mapping=mapping, extra=extra)
+        plans = plan_imports(
+            src, slug=slug, mapping=mapping, extra=extra, instance_root=root
+        )
         if not plans:
             raise BundleError(f"no project bundles detected in {src}; pass --slug or --map")
         click.echo(format_import_plans(plans), nl=False)
@@ -508,37 +510,16 @@ def _mcp_run(
     run_http(root, host=host, port=bind_port)
 
 
-@main.group("mcp", invoke_without_command=True)
-@click.pass_context
+@main.command("mcp")
 @click.option("--path", "instance_path", type=click.Path(), default=None, help="Instance directory (or PCTX_PATH).")
 @click.option("--http", is_flag=True, help="Serve streamable HTTP instead of stdio.")
 @click.option("--port", type=int, default=None, help="HTTP port (default: $PORT or 8000).")
 @click.option("--host", default="0.0.0.0", show_default=True, help="HTTP bind address.")
 def mcp_cmd(
-    ctx: click.Context,
     instance_path: str | None,
     http: bool,
     port: int | None,
     host: str,
 ) -> None:
     """MCP server for one instance (stdio, or ``--http``). Requires the mcp extra from git."""
-    if ctx.invoked_subcommand:
-        return
     _mcp_run(instance_path, http=http, port=port, host=host)
-
-
-@mcp_cmd.command("serve")
-@click.option("--path", "instance_path", type=click.Path(), default=None, help="Instance directory (or PCTX_PATH).")
-@click.option("--http", is_flag=True, default=True, help="Serve streamable HTTP (default for serve).")
-@click.option("--port", type=int, default=None, help="HTTP port (default: $PORT or 8000).")
-@click.option("--host", default="0.0.0.0", show_default=True, help="HTTP bind address.")
-@click.option("--stdio", "use_stdio", is_flag=True, help="Serve stdio instead of HTTP.")
-def mcp_serve(
-    instance_path: str | None,
-    http: bool,
-    port: int | None,
-    host: str,
-    use_stdio: bool,
-) -> None:
-    """Same as ``pctx mcp --http --port``. Bind ``0.0.0.0:$PORT`` on Render."""
-    _mcp_run(instance_path, http=(http and not use_stdio), port=port, host=host)

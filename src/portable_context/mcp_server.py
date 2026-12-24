@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse, Response
 from portable_context import mcp_tools
 
 TOKEN_ENV = "PCTX_MCP_TOKEN"
-HEALTH_PATHS = frozenset({"/health", "/healthz"})
+HEALTH_PATHS = frozenset({"/health"})
 
 _READ = ToolAnnotations(readOnlyHint=True)
 _WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
@@ -34,6 +34,7 @@ def build_server(
     port: int = 8000,
     stateless_http: bool = True,
     json_response: bool = False,
+    http: bool = False,
 ) -> FastMCP:
     """Register the per-project tools with MCP annotations. Same tools on stdio and HTTP."""
     root = Path(instance_root).expanduser().resolve()
@@ -55,12 +56,14 @@ def build_server(
     @server.tool(annotations=_READ)
     def list_projects() -> list[dict]:
         """List visible project bundles (slug, title, privacy, attach). Denied slugs omitted."""
-        return _checked(root, "list_projects", mcp_tools.list_projects(root))
+        return _checked(root, "list_projects", mcp_tools.list_projects(root, http=http))
 
     @server.tool(annotations=_READ)
     def get_project_context(project: str) -> dict:
         """Return one bundle's context.md, manifest, and knowledge index."""
-        return _checked(root, "get_project_context", mcp_tools.get_project_context(root, project))
+        return _checked(
+            root, "get_project_context", mcp_tools.get_project_context(root, project, http=http)
+        )
 
     @server.tool(annotations=_READ)
     def search_context(
@@ -74,7 +77,12 @@ def build_server(
             root,
             "search_context",
             mcp_tools.search_context(
-                root, query, limit=limit, project=project, allow_cross_project=allow_cross_project
+                root,
+                query,
+                limit=limit,
+                project=project,
+                allow_cross_project=allow_cross_project,
+                http=http,
             ),
         )
 
@@ -89,7 +97,11 @@ def build_server(
             root,
             "read_note",
             mcp_tools.read_note(
-                root, permalink, project=project, allow_cross_project=allow_cross_project
+                root,
+                permalink,
+                project=project,
+                allow_cross_project=allow_cross_project,
+                http=http,
             ),
         )
 
@@ -109,10 +121,6 @@ def build_server(
 
     @server.custom_route("/health", methods=["GET"])
     async def health_check(_request: Request) -> Response:
-        return JSONResponse({"ok": True, "service": "portable-context"})
-
-    @server.custom_route("/healthz", methods=["GET"])
-    async def healthz(_request: Request) -> Response:
         return JSONResponse({"ok": True, "service": "portable-context"})
 
     return server
@@ -199,6 +207,7 @@ def asgi_app(
         port=port,
         stateless_http=True,
         json_response=json_response,
+        http=True,
     )
     return BearerTokenMiddleware(server.streamable_http_app(), expected)
 

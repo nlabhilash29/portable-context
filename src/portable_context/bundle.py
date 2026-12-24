@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 import shutil
 from dataclasses import dataclass, field
@@ -12,10 +13,10 @@ from typing import Any
 import yaml
 
 from portable_context.scan import (
-    TEXT_SUFFIXES,
     Finding,
     findings_from_text,
     load_extra_patterns,
+    scan_one_file,
     scan_tree,
 )
 
@@ -87,6 +88,7 @@ class ImportPlan:
     source: Path
     context_file: Path | None
     knowledge_files: list[Path] = field(default_factory=list)
+    decision_files: list[Path] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
 
     @property
@@ -130,7 +132,7 @@ def list_project_slugs(root: Path, *, include_denied: bool = False) -> list[str]
     denied = deny_projects(root)
     slugs: list[str] = []
     for child in sorted(projects.iterdir()):
-        if not child.is_dir() or child.name.startswith("_"):
+        if not child.is_dir() or child.name.startswith(("_", ".")):
             continue
         if not (child / "context.md").is_file() and not (child / "manifest.yaml").is_file():
             continue
@@ -270,6 +272,50 @@ def is_path_ignored(root: Path, path: Path) -> bool:
     return _ignored_by(_read_ignore_patterns(bundle / ".pctxignore"), local)
 
 
+def iter_real_files(folder: Path) -> list[Path]:
+    """Regular files under folder. Never follows symlinks (file or directory)."""
+    out: list[Path] = []
+    folder = Path(folder)
+    if not folder.is_dir() or folder.is_symlink():
+        return out
+    skip_dirs = {".git", "__pycache__", "node_modules", ".venv", "venv"}
+    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d not in skip_dirs and not (Path(dirpath) / d).is_symlink()
+        ]
+        for name in filenames:
+            path = Path(dirpath) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            out.append(path)
+    return out
+
+
+def bundle_is_ignored(root: Path, slug: str) -> bool:
+    bdir = bundle_dir(root, slug)
+    return is_path_ignored(root, bdir) or is_path_ignored(root, bdir / "context.md")
+
+
+def bundle_omitted_from_export(root: Path, slug: str) -> bool:
+    """True when dest/upload must not include this slug (fail closed)."""
+    if slug in deny_projects(root):
+        return True
+    try:
+        if load_manifest(root, slug).privacy == "instance_only":
+            return True
+    except BundleError:
+        return True
+    return bundle_is_ignored(root, slug)
+
+
+def visible_attach(root: Path, slugs: list[str]) -> list[str]:
+    """Attach list with denied slugs removed (MCP list/get)."""
+    denied = deny_projects(root)
+    return [s for s in slugs if s not in denied]
+
+
 def _refuse_findings(label: str, text: str, extra: list[re.Pattern[str]] | None = None) -> None:
     findings = findings_from_text(Path(label), text, extra=extra or [])
     if findings:
@@ -289,16 +335,30 @@ def _scan_tree_or_raise(root: Path) -> None:
 
 
 def _fit_bytes(text: str, max_bytes: int, *, pointer: str = "") -> str:
+    """Truncate to ``max_bytes``. Never returns more UTF-8 bytes than the budget."""
+    if max_bytes <= 0:
+        return ""
     encoded = text.encode("utf-8")
     if len(encoded) <= max_bytes:
-        return text if text.endswith("\n") else text + "\n"
+        out = text if text.endswith("\n") else text + "\n"
+        out_b = out.encode("utf-8")
+        if len(out_b) <= max_bytes:
+            return out
+        return encoded[:max_bytes].decode("utf-8", errors="ignore")
     marker = "\n_…truncated to byte budget._\n"
     if pointer:
         marker = f"\n_…truncated to byte budget. See `{pointer}`._\n"
+    marker_b = marker.encode("utf-8")
+    if len(marker_b) >= max_bytes:
+        return encoded[:max_bytes].decode("utf-8", errors="ignore")
     lines = text.splitlines()
     while lines and len(("\n".join(lines) + marker).encode("utf-8")) > max_bytes:
         lines.pop()
-    return "\n".join(lines) + marker
+    result = ("\n".join(lines) + marker) if lines else marker
+    result_b = result.encode("utf-8")
+    if len(result_b) <= max_bytes:
+        return result
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
 
 
 def _first_section(body: str, limit_lines: int = 40) -> str:
@@ -323,10 +383,12 @@ def _first_section(body: str, limit_lines: int = 40) -> str:
 
 def _knowledge_slice(root: Path, slug: str, max_bytes: int) -> str:
     folder = bundle_dir(root, slug) / "knowledge"
-    if not folder.is_dir():
+    if not folder.is_dir() or folder.is_symlink():
         return ""
     parts: list[str] = []
-    for path in sorted(folder.rglob("*.md")):
+    for path in sorted(iter_real_files(folder)):
+        if path.suffix.lower() != ".md":
+            continue
         if is_path_ignored(root, path):
             continue
         try:
@@ -347,7 +409,7 @@ def _knowledge_slice(root: Path, slug: str, max_bytes: int) -> str:
 
 def _context_slice(root: Path, slug: str, max_bytes: int) -> str:
     path = bundle_dir(root, slug) / "context.md"
-    if not path.is_file():
+    if not path.is_file() or path.is_symlink() or is_path_ignored(root, path):
         return ""
     text = path.read_text(encoding="utf-8")
     from portable_context.concept import split_frontmatter
@@ -369,11 +431,13 @@ def render_bundle_markdown(
     *,
     include_attached: bool = True,
     max_bytes: int | None = None,
+    allow_instance_only: bool = True,
 ) -> str:
     """Compile thin core + named bundles (and attach, budgeted)."""
     root = Path(root).expanduser().resolve()
     denied = deny_projects(root)
     seen: list[str] = []
+    omitted_attached = 0
     for slug in slugs:
         if slug in denied:
             raise BundleError(f"project {slug!r} is denied (privacy.deny_projects)")
@@ -383,11 +447,25 @@ def render_bundle_markdown(
             seen.append(slug)
         if include_attached:
             for extra in load_manifest(root, slug).attach:
-                if extra in denied:
+                if extra in seen:
                     continue
-                if extra not in seen:
-                    seen.append(extra)
-    cap = max_bytes or DEFAULT_BUDGETS["export_max_bytes"]
+                if extra in denied or bundle_is_ignored(root, extra):
+                    omitted_attached += 1
+                    continue
+                if not allow_instance_only:
+                    try:
+                        if bundle_omitted_from_export(root, extra):
+                            omitted_attached += 1
+                            continue
+                    except BundleError:
+                        omitted_attached += 1
+                        continue
+                seen.append(extra)
+    export_caps = [
+        load_manifest(root, s).budgets.get("export_max_bytes", DEFAULT_BUDGETS["export_max_bytes"])
+        for s in slugs
+    ]
+    cap = max_bytes if max_bytes is not None else min(export_caps, default=DEFAULT_BUDGETS["export_max_bytes"])
     names = ", ".join(seen)
     parts = [
         f"# Portable Context — {names}",
@@ -411,6 +489,13 @@ def render_bundle_markdown(
         knowledge = _knowledge_slice(root, slug, budgets["knowledge_max_bytes"])
         if knowledge.strip():
             parts.extend(["## Knowledge", "", knowledge, ""])
+    if omitted_attached:
+        note = (
+            "_Attached project omitted (not exportable)._"
+            if omitted_attached == 1
+            else f"_{omitted_attached} attached projects omitted (not exportable)._"
+        )
+        parts.extend(["", note, ""])
     text = "\n".join(parts).rstrip() + "\n"
     return _fit_bytes(text, cap)
 
@@ -449,7 +534,7 @@ def _write_upload_files(
     proj_dir = inst_render / "projects"
     proj_dir.mkdir(parents=True, exist_ok=True)
     for slug in slugs:
-        body = render_bundle_markdown(root, [slug])
+        body = render_bundle_markdown(root, [slug], allow_instance_only=False)
         _refuse_findings(f"render/chatgpt-{slug}.txt", body, extra=extra)
         _refuse_findings(f"render/claude-project-{slug}.md", body, extra=extra)
         gpt = render_dir / f"chatgpt-{slug}.txt"
@@ -472,33 +557,53 @@ def _write_upload_files(
 
 
 def _write_files_folder(
-    root: Path, slug: str, dest_files: Path, extra: list[re.Pattern[str]]
+    root: Path,
+    slug: str,
+    dest_files: Path,
+    extra: list[re.Pattern[str]],
+    *,
+    max_bytes: int | None = None,
 ) -> list[Path]:
     dest_files.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
-    ctx = bundle_dir(root, slug) / "context.md"
-    if ctx.is_file() and not is_path_ignored(root, ctx):
-        text = ctx.read_text(encoding="utf-8")
-        _refuse_findings(f"{slug}/files/context.md", text, extra=extra)
-        path = dest_files / "context.md"
-        path.write_text(text, encoding="utf-8")
+    cap = max_bytes if max_bytes is not None else load_manifest(root, slug).budgets.get(
+        "knowledge_max_bytes", DEFAULT_BUDGETS["knowledge_max_bytes"]
+    )
+    used = 0
+
+    def _put(rel: str, text: str) -> None:
+        nonlocal used
+        remaining = cap - used
+        if remaining <= 0:
+            return
+        fitted = _fit_bytes(text, remaining, pointer=f"projects/{slug}/{rel}")
+        _refuse_findings(f"{slug}/files/{rel}", fitted, extra=extra)
+        path = dest_files / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(fitted, encoding="utf-8")
         written.append(path)
+        used += len(fitted.encode("utf-8"))
+
+    ctx = bundle_dir(root, slug) / "context.md"
+    if ctx.is_file() and not ctx.is_symlink() and not is_path_ignored(root, ctx):
+        _put("context.md", ctx.read_text(encoding="utf-8"))
     knowledge = bundle_dir(root, slug) / "knowledge"
-    if knowledge.is_dir():
-        for src in sorted(knowledge.rglob("*.md")):
-            if is_path_ignored(root, src):
+    if knowledge.is_dir() and not knowledge.is_symlink():
+        for src in sorted(iter_real_files(knowledge)):
+            if used >= cap:
+                break
+            if src.suffix.lower() != ".md" or is_path_ignored(root, src):
                 continue
-            text = src.read_text(encoding="utf-8")
-            rel = src.name
-            _refuse_findings(f"{slug}/files/{rel}", text, extra=extra)
-            path = dest_files / rel
-            path.write_text(text, encoding="utf-8")
-            written.append(path)
+            try:
+                rel = src.relative_to(knowledge).as_posix()
+            except ValueError:
+                rel = src.name
+            _put(rel, src.read_text(encoding="utf-8"))
     return written
 
 
 def _instructions_for(root: Path, slugs: list[str], *, max_chars: int | None = None) -> str:
-    text = render_bundle_markdown(root, slugs)
+    text = render_bundle_markdown(root, slugs, allow_instance_only=False)
     if max_chars is not None and len(text) > max_chars:
         text = text[: max(0, max_chars - 1)] + "…"
         if not text.endswith("\n"):
@@ -551,7 +656,7 @@ def _write_native_harness(
         elif harness == "grok-bot":
             folder = dest / "skills" / slug
             folder.mkdir(parents=True, exist_ok=True)
-            body = render_bundle_markdown(root, [slug])
+            body = render_bundle_markdown(root, [slug], allow_instance_only=False)
             skill = (
                 "---\n"
                 f"name: {slug}\n"
@@ -596,8 +701,14 @@ def write_dest_render(
     write_paste = (not native) or (not harnesses) or bool(workdir)
 
     if native and workdir:
-        combined = render_bundle_markdown(root, slugs)
-        agents = _fit_bytes(combined, DEFAULT_BUDGETS["agents_max_bytes"], pointer="projects/")
+        agents_cap = min(
+            load_manifest(root, s).budgets.get(
+                "agents_max_bytes", DEFAULT_BUDGETS["agents_max_bytes"]
+            )
+            for s in slugs
+        )
+        combined = render_bundle_markdown(root, slugs, allow_instance_only=False)
+        agents = _fit_bytes(combined, agents_cap, pointer="projects/")
         _refuse_findings("AGENTS.md", agents, extra=extra)
         want_agents = any(h in workdir for h in ("cursor", "codex"))
         want_claude = any(h in workdir for h in ("claude-code", "cursor"))
@@ -654,7 +765,7 @@ def slugify_folder(name: str) -> str:
 def detect_context_file(folder: Path) -> Path | None:
     for name in CONTEXT_CANDIDATES:
         path = folder / name
-        if path.is_file():
+        if path.is_file() and not path.is_symlink():
             return path
     return None
 
@@ -708,53 +819,54 @@ def ensure_project_context(text: str, *, slug: str, title: str) -> str:
 
 
 def _iter_import_files(folder: Path) -> list[Path]:
+    """Regular files to import. Never follows symlinks. Includes ``.pctxignore`` and ``.env``."""
     files: list[Path] = []
-    for path in folder.rglob("*"):
-        if not path.is_file():
-            continue
+    folder = Path(folder)
+    if folder.is_symlink() or not folder.is_dir():
+        return files
+    for path in iter_real_files(folder):
         rel_parts = path.relative_to(folder).parts
-        if any(p in IMPORT_SKIP_DIR_NAMES or p.startswith(".") for p in rel_parts[:-1]):
-            continue
-        if path.name.startswith("."):
+        if any(p in IMPORT_SKIP_DIR_NAMES for p in rel_parts[:-1]):
             continue
         files.append(path)
     return sorted(files)
 
 
-def _plan_one(source: Path, slug: str, extra: list[re.Pattern[str]]) -> ImportPlan:
+def _scan_import_path(instance_root: Path, path: Path) -> list[Finding]:
+    return scan_one_file(path, instance_root)
+
+
+def _plan_one(source: Path, slug: str, extra: list[re.Pattern[str]], instance_root: Path) -> ImportPlan:
     source = Path(source).expanduser().resolve()
-    if not source.is_dir():
+    if not source.is_dir() or source.is_symlink():
         raise BundleError(f"import source is not a directory: {source}")
     context_file = detect_context_file(source)
+    if context_file is not None and context_file.is_symlink():
+        context_file = None
     knowledge: list[Path] = []
+    decisions: list[Path] = []
+    findings: list[Finding] = []
+    context_resolved = context_file.resolve() if context_file is not None else None
     for path in _iter_import_files(source):
-        if context_file is not None and path.resolve() == context_file.resolve():
+        findings.extend(_scan_import_path(instance_root, path))
+        if context_resolved is not None and path.resolve() == context_resolved:
             continue
         rel = path.relative_to(source)
         if rel.parts and rel.parts[0] == "decisions":
+            decisions.append(path)
+            continue
+        if path.name == ".pctxignore" and len(rel.parts) == 1:
             continue
         knowledge.append(path)
-    findings: list[Finding] = []
-    if context_file is not None:
-        findings.extend(
-            findings_from_text(context_file, context_file.read_text(encoding="utf-8"), extra=extra)
-        )
-    else:
+    if context_file is None:
         stub = ensure_project_context("", slug=slug, title=slug)
         findings.extend(findings_from_text(source / "context.md", stub, extra=extra))
-    for path in knowledge:
-        if path.suffix.lower() not in TEXT_SUFFIXES:
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        findings.extend(findings_from_text(path, text, extra=extra))
     return ImportPlan(
         slug=slug,
         source=source,
         context_file=context_file,
         knowledge_files=knowledge,
+        decision_files=decisions,
         findings=findings,
     )
 
@@ -765,38 +877,41 @@ def plan_imports(
     slug: str | None = None,
     mapping: dict[str, Path] | None = None,
     extra: list[re.Pattern[str]] | None = None,
+    instance_root: Path | None = None,
 ) -> list[ImportPlan]:
     """Turn any folder layout into planned project bundles (no writes)."""
     source = Path(source).expanduser().resolve()
     extra = extra if extra is not None else []
+    scan_root = Path(instance_root).expanduser().resolve() if instance_root else source
     if not source.is_dir():
         raise BundleError(f"import source is not a directory: {source}")
     plans: list[ImportPlan] = []
     if mapping:
         for map_slug, map_path in mapping.items():
-            plans.append(_plan_one(map_path, map_slug, extra))
+            plans.append(_plan_one(map_path, map_slug, extra, scan_root))
         return plans
     if slug:
-        return [_plan_one(source, slugify_folder(slug), extra)]
+        return [_plan_one(source, slugify_folder(slug), extra, scan_root)]
 
     children = [
         child
         for child in sorted(source.iterdir())
         if child.is_dir()
+        and not child.is_symlink()
         and child.name not in IMPORT_SKIP_DIR_NAMES
         and not child.name.startswith(".")
         and child.name not in KNOWLEDGE_DIR_NAMES
         and child.name != "decisions"
     ]
     child_plans = [
-        _plan_one(child, slugify_folder(child.name), extra)
+        _plan_one(child, slugify_folder(child.name), extra, scan_root)
         for child in children
         if detect_context_file(child)
         or any((child / name).is_dir() for name in KNOWLEDGE_DIR_NAMES)
     ]
     if child_plans:
         return child_plans
-    return [_plan_one(source, slugify_folder(source.name), extra)]
+    return [_plan_one(source, slugify_folder(source.name), extra, scan_root)]
 
 
 def format_import_plans(plans: list[ImportPlan]) -> str:
@@ -805,6 +920,8 @@ def format_import_plans(plans: list[ImportPlan]) -> str:
         lines.append(f"{plan.slug}  <- {plan.source}")
         lines.append(f"  context: {plan.context_label}")
         lines.append(f"  knowledge: {len(plan.knowledge_files)} file(s)")
+        if plan.decision_files:
+            lines.append(f"  decisions: {len(plan.decision_files)} file(s)")
         if plan.findings:
             lines.append(f"  scan: {len(plan.findings)} finding(s)")
             for finding in plan.findings:
@@ -814,27 +931,21 @@ def format_import_plans(plans: list[ImportPlan]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def apply_import_plan(
-    instance_root: Path,
-    plan: ImportPlan,
-    *,
-    force: bool = False,
-) -> Path:
-    """Write one planned bundle. Scans again and fails closed."""
-    instance_root = Path(instance_root).expanduser().resolve()
-    if plan.slug in deny_projects(instance_root):
-        raise BundleError(f"project {plan.slug!r} is denied (privacy.deny_projects)")
-    if plan.findings:
-        raise BundleError(
-            "privacy scan failed; refuse to import:\n"
-            + "\n".join(f.format() for f in plan.findings)
-        )
-    extra = load_extra_patterns(instance_root)
-    dest = bundle_dir(instance_root, plan.slug)
-    if dest.exists() and not force and any(dest.iterdir()):
-        raise BundleError(f"refusing to overwrite existing bundle {dest} (pass --force)")
-    dest.mkdir(parents=True, exist_ok=True)
+def _safe_copy_into(container: Path, rel: Path, src: Path) -> Path:
+    if src.is_symlink():
+        raise BundleError(f"refusing to copy symlink {src}")
+    target = (container / rel).resolve()
+    try:
+        target.relative_to(container.resolve())
+    except ValueError as exc:
+        raise BundleError(f"refusing path outside bundle: {rel}") from exc
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, target)
+    return target
 
+
+def _write_plan_into(staging: Path, plan: ImportPlan, extra: list[re.Pattern[str]]) -> str:
+    """Write plan contents into an empty staging directory. Returns context title."""
     title = plan.slug
     if plan.context_file is not None:
         raw = plan.context_file.read_text(encoding="utf-8")
@@ -848,12 +959,14 @@ def apply_import_plan(
             title=plan.slug,
         )
     _refuse_findings("context.md", context_text, extra=extra)
-    (dest / "context.md").write_text(context_text, encoding="utf-8")
+    (staging / "context.md").write_text(context_text, encoding="utf-8")
 
-    knowledge_dest = dest / "knowledge"
     if plan.knowledge_files:
+        knowledge_dest = staging / "knowledge"
         knowledge_dest.mkdir(parents=True, exist_ok=True)
         for src in plan.knowledge_files:
+            if src.is_symlink():
+                continue
             try:
                 rel = src.relative_to(plan.source)
             except ValueError:
@@ -863,51 +976,110 @@ def apply_import_plan(
                 parts = parts[1:]
             if not parts:
                 continue
-            target = knowledge_dest.joinpath(*parts)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, target)
-            if target.suffix.lower() in TEXT_SUFFIXES:
-                _refuse_findings(
-                    str(target.relative_to(dest)),
-                    target.read_text(encoding="utf-8"),
-                    extra=extra,
-                )
+            _safe_copy_into(knowledge_dest, Path(*parts), src)
 
-    decisions_src = plan.source / "decisions"
-    if decisions_src.is_dir():
-        decisions_dest = dest / "decisions"
-        if decisions_dest.exists():
-            shutil.rmtree(decisions_dest)
-        shutil.copytree(decisions_src, decisions_dest, ignore=shutil.ignore_patterns(".git"))
+    if plan.decision_files:
+        decisions_dest = staging / "decisions"
+        decisions_dest.mkdir(parents=True, exist_ok=True)
+        for src in plan.decision_files:
+            if src.is_symlink():
+                continue
+            try:
+                rel = src.relative_to(plan.source)
+            except ValueError:
+                rel = Path(src.name)
+            parts = list(rel.parts)
+            if parts and parts[0] == "decisions":
+                parts = parts[1:]
+            if not parts:
+                continue
+            _safe_copy_into(decisions_dest, Path(*parts), src)
 
     ignore_src = plan.source / ".pctxignore"
-    if ignore_src.is_file():
-        (dest / ".pctxignore").write_text(ignore_src.read_text(encoding="utf-8"), encoding="utf-8")
+    if ignore_src.is_file() and not ignore_src.is_symlink():
+        (staging / ".pctxignore").write_text(ignore_src.read_text(encoding="utf-8"), encoding="utf-8")
+    return title
 
-    manifest = Manifest(
-        slug=plan.slug,
-        title=title,
-        privacy="instance_only",
-        source={"kind": "import", "path": str(plan.source)},
-        attach=[],
-        budgets=dict(DEFAULT_BUDGETS),
-    )
-    from portable_context.concept import parse_concept
 
-    concept = parse_concept(dest / "context.md")
-    if concept is not None:
-        manifest.title = concept.title or title
-        manifest.privacy = concept.privacy or "instance_only"
-    save_manifest(instance_root, manifest)
-    for path in dest.rglob("*"):
-        if not path.is_file() or path.suffix.lower() not in TEXT_SUFFIXES:
-            continue
-        _refuse_findings(
-            str(path.relative_to(dest)),
-            path.read_text(encoding="utf-8"),
-            extra=extra,
+def _atomic_replace_dir(dest: Path, staging: Path) -> None:
+    """Move staging onto dest. Keep dest until staging is ready to replace it."""
+    backup = dest.with_name(f".{dest.name}.bak-{os.getpid()}")
+    if backup.exists():
+        shutil.rmtree(backup)
+    replaced = False
+    try:
+        if dest.exists():
+            dest.rename(backup)
+            replaced = True
+        staging.rename(dest)
+    except BaseException:
+        if replaced and backup.exists() and not dest.exists():
+            backup.rename(dest)
+        raise
+    if backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
+
+
+def apply_import_plan(
+    instance_root: Path,
+    plan: ImportPlan,
+    *,
+    force: bool = False,
+) -> Path:
+    """Stage into a temp dir, scan, then atomically replace the dest bundle."""
+    instance_root = Path(instance_root).expanduser().resolve()
+    if plan.slug in deny_projects(instance_root):
+        raise BundleError(f"project {plan.slug!r} is denied (privacy.deny_projects)")
+    if plan.findings:
+        raise BundleError(
+            "privacy scan failed; refuse to import:\n"
+            + "\n".join(f.format() for f in plan.findings)
         )
-    return dest
+    extra = load_extra_patterns(instance_root)
+    dest = bundle_dir(instance_root, plan.slug)
+    if dest.exists() and not force and any(p for p in dest.iterdir() if not p.name.startswith(".")):
+        raise BundleError(f"refusing to overwrite existing bundle {dest} (pass --force)")
+
+    projects = instance_root / "projects"
+    projects.mkdir(parents=True, exist_ok=True)
+    staging = projects / f".import-{plan.slug}-{os.getpid()}"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    try:
+        title = _write_plan_into(staging, plan, extra)
+        manifest = Manifest(
+            slug=plan.slug,
+            title=title,
+            privacy="instance_only",
+            source={"kind": "import", "path": str(plan.source)},
+            attach=[],
+            budgets=dict(DEFAULT_BUDGETS),
+        )
+        from portable_context.concept import parse_concept
+
+        concept = parse_concept(staging / "context.md")
+        if concept is not None:
+            manifest.title = concept.title or title
+            manifest.privacy = concept.privacy or "instance_only"
+        (staging / "manifest.yaml").write_text(
+            yaml.safe_dump(manifest.to_dict(), sort_keys=False, allow_unicode=True),
+            encoding="utf-8",
+        )
+        post = []
+        for path in iter_real_files(staging):
+            post.extend(_scan_import_path(instance_root, path))
+        if post:
+            raise BundleError(
+                "privacy scan failed; refuse to import:\n"
+                + "\n".join(f.format() for f in post)
+            )
+        _atomic_replace_dir(dest, staging)
+        return dest
+    except BaseException:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+        raise
 
 
 def import_bundle(
@@ -919,7 +1091,7 @@ def import_bundle(
 ) -> Path:
     """Copy a folder into ``projects/<slug>/``. Scan first. Any layout."""
     extra = load_extra_patterns(instance_root)
-    plans = plan_imports(source, slug=slug, extra=extra)
+    plans = plan_imports(source, slug=slug, extra=extra, instance_root=instance_root)
     if not plans:
         raise BundleError(f"no project bundles detected in {source}")
     return apply_import_plan(instance_root, plans[0], force=force)
@@ -947,11 +1119,11 @@ def link_projects(root: Path, source_slug: str, into_slug: str) -> Manifest:
 
 def knowledge_index(root: Path, slug: str) -> list[dict[str, str]]:
     folder = bundle_dir(root, slug) / "knowledge"
-    if not folder.is_dir():
+    if not folder.is_dir() or folder.is_symlink():
         return []
     items: list[dict[str, str]] = []
-    for path in sorted(folder.rglob("*.md")):
-        if is_path_ignored(root, path):
+    for path in sorted(iter_real_files(folder)):
+        if path.suffix.lower() != ".md" or is_path_ignored(root, path):
             continue
         rel = path.relative_to(bundle_dir(root, slug)).as_posix()
         items.append({"path": rel, "title": path.stem})
@@ -959,10 +1131,18 @@ def knowledge_index(root: Path, slug: str) -> list[dict[str, str]]:
 
 
 def filter_index_line(line: str, denied: set[str]) -> bool:
-    """Return True to keep the CORE index line."""
+    """Return True to keep the CORE index line.
+
+    Drops a line that names a denied slug as a whole word or as ``projects/<slug>``.
+    """
+    if not denied:
+        return True
     lowered = line.lower()
+    normalized = lowered.replace("\\", "/")
     for slug in denied:
-        token = f"**{slug.lower()}**"
-        if token in lowered:
+        s = slug.lower()
+        if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(s)}(?![A-Za-z0-9_-])", lowered):
+            return False
+        if f"projects/{s}" in normalized:
             return False
     return True

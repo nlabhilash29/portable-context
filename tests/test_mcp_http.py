@@ -78,6 +78,8 @@ def test_http_auth_refusal(jordan) -> None:
         health = client.get("/health")
         assert health.status_code == 200
         assert health.json()["ok"] is True
+        healthz = client.get("/healthz")
+        assert healthz.status_code == 401
 
         missing = client.post(
             "/mcp",
@@ -171,3 +173,33 @@ def test_project_isolation_over_http(jordan) -> None:
         )
         err = str(denied).lower()
         assert "denied" in err or "error" in err or "isError" in str(denied)
+
+
+def test_http_refuses_instance_only_by_default(jordan) -> None:
+    from tests.test_project_bundles import _write_project
+
+    import yaml
+
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    man = jordan / "projects" / "atlas" / "manifest.yaml"
+    data = yaml.safe_load(man.read_text(encoding="utf-8"))
+    data["attach"] = ["private-lab"]
+    man.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    with _client(jordan) as client:
+        _session(client)
+        refused = _rpc(
+            client,
+            "tools/call",
+            {"name": "get_project_context", "arguments": {"project": "private-lab"}},
+            id=6,
+        )
+        blob = str(refused).lower()
+        assert "instance_only" in blob or "error" in blob or "isError" in str(refused)
+        atlas = _rpc(
+            client,
+            "tools/call",
+            {"name": "get_project_context", "arguments": {"project": "atlas"}},
+            id=7,
+        )
+        assert "PrivateLabMarker" not in str(atlas)

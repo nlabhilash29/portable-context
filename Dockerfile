@@ -21,7 +21,13 @@ RUN apt-get update \
 
 COPY --from=build /install /usr/local
 COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN chmod +x /entrypoint.sh \
+    && groupadd --system pctx \
+    && useradd --system --gid pctx --home-dir /data --create-home pctx \
+    && mkdir -p /data \
+    && chown -R pctx:pctx /data
+
+USER pctx
 
 ENV PORT=10000 \
     PYTHONUNBUFFERED=1 \

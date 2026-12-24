@@ -610,7 +610,29 @@ def _should_skip_dir(name: str) -> bool:
     return name in SKIP_DIR_NAMES or name.endswith(".egg-info")
 
 
+def try_decode_text(data: bytes) -> str | None:
+    """Decode as UTF-8 / UTF-16 / UTF-32. None if the bytes are not text.
+
+    Used by the instance scanner and import so ``.env`` / ``.bak`` cannot hide
+    behind an unknown suffix, and undecodable blobs are refused unless
+    allowlisted. Never falls back to latin-1.
+    """
+    if not data:
+        return ""
+    wide = _guess_wide_encoding(data)
+    if wide:
+        try:
+            return data.decode(wide)
+        except UnicodeDecodeError:
+            return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
 def iter_text_files(root: Path) -> list[Path]:
+    """Every non-binary, UTF-8/16-decodable file. Never skips ``.pctxignore``."""
     files: list[Path] = []
     root = root.resolve()
     for path in root.rglob("*"):
@@ -619,17 +641,9 @@ def iter_text_files(root: Path) -> list[Path]:
         rel_parts = path.relative_to(root).parts
         if any(_should_skip_dir(p) for p in rel_parts):
             continue
-        from portable_context.bundle import is_path_ignored
-
-        if is_path_ignored(root, path):
-            continue
         if path.name in DENYLIST_SKIP_NAMES:
             continue
-        if path.suffix.lower() not in TEXT_SUFFIXES and path.name not in {
-            "LICENSE",
-            "VERSION",
-            "public-denylist.txt",
-        }:
+        if _is_blocked_binary(path):
             continue
         files.append(path)
     return sorted(files)
@@ -2229,10 +2243,6 @@ def scan_tree(root: Path, *, public: bool = False) -> list[Finding]:
         rel_parts = path.relative_to(root).parts
         if any(_should_skip_dir(p) for p in rel_parts):
             continue
-        from portable_context.bundle import is_path_ignored
-
-        if is_path_ignored(root, path):
-            continue
         if not _is_blocked_binary(path):
             continue
         rel = path.relative_to(root).as_posix()
@@ -2243,9 +2253,7 @@ def scan_tree(root: Path, *, public: bool = False) -> list[Finding]:
             Finding(
                 path=path,
                 rule="blocked_binary",
-                message=(
-                    f"binary {rel} is not listed in scanners/binary-allow.txt"
-                ),
+                message=f"binary {rel} is not listed in scanners/binary-allow.txt",
                 line=None,
             )
         )
@@ -2272,6 +2280,65 @@ def scan_tree(root: Path, *, public: bool = False) -> list[Finding]:
                         continue
                     seen.add(key)
                     findings.append(finding)
+    return findings
+
+
+def scan_one_file(path: Path, instance_root: Path) -> list[Finding]:
+    """Scan one file with the instance extra patterns and binary allowlist.
+
+    Suffix does not matter: decode as UTF-8/16 or refuse unless allowlisted.
+    """
+    path = Path(path)
+    root = Path(instance_root).expanduser().resolve()
+    extra = load_extra_patterns(root)
+    allow_bin = load_binary_allow(root)
+    try:
+        rel = path.resolve().relative_to(root).as_posix()
+    except ValueError:
+        rel = path.name
+    allowed = rel in allow_bin or path.name in allow_bin
+    if _is_blocked_binary(path):
+        if allowed:
+            return []
+        return [
+            Finding(
+                path=path,
+                rule="blocked_binary",
+                message=f"binary {rel} is not listed in scanners/binary-allow.txt",
+                line=None,
+            )
+        ]
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        return [
+            Finding(
+                path=path,
+                rule="blocked_binary",
+                message=f"unreadable {rel}: {exc}",
+                line=None,
+            )
+        ]
+    if try_decode_text(data) is None:
+        if allowed:
+            return []
+        return [
+            Finding(
+                path=path,
+                rule="blocked_binary",
+                message=f"undecodable {rel} is not listed in scanners/binary-allow.txt",
+                line=None,
+            )
+        ]
+    findings: list[Finding] = []
+    seen: set[tuple[str, int | None]] = set()
+    for text in decode_candidates(data):
+        for finding in findings_from_text(path, text, extra=extra):
+            key = (finding.rule, finding.line)
+            if key in seen:
+                continue
+            seen.add(key)
+            findings.append(finding)
     return findings
 
 

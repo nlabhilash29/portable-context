@@ -11,10 +11,11 @@ from portable_context.install_spec import REF_PLACEHOLDER, framework_git_ref
 from portable_context.paths import data_path, default_home
 
 
-def _copy_template(dest: Path) -> None:
+def _copy_template(dest: Path) -> list[str]:
     src = data_path("templates", "instance")
     if not src.is_dir():
         raise FileNotFoundError(f"instance template missing: {src}")
+    written: list[str] = []
     for dirpath, dirnames, filenames in os.walk(src):
         rel_dir = Path(dirpath).relative_to(src)
         target_dir = dest / rel_dir
@@ -25,8 +26,10 @@ def _copy_template(dest: Path) -> None:
             if name == ".gitkeep":
                 if not target.exists():
                     target.write_text("", encoding="utf-8")
-                continue
-            shutil.copy2(path, target)
+            else:
+                shutil.copy2(path, target)
+            written.append(target.relative_to(dest).as_posix())
+    return written
 
 
 def init_instance(
@@ -73,6 +76,13 @@ def init_instance(
     return dest
 
 
+def _template_rel_paths() -> list[str]:
+    src = data_path("templates", "instance")
+    return sorted(
+        p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file()
+    )
+
+
 def _ensure_initial_commit(path: Path) -> None:
     head = subprocess.run(
         ["git", "-C", str(path), "rev-parse", "HEAD"],
@@ -81,7 +91,22 @@ def _ensure_initial_commit(path: Path) -> None:
     )
     if head.returncode == 0:
         return
-    subprocess.run(["git", "-C", str(path), "add", "-A"], capture_output=True)
+    from portable_context.scan import scan_tree
+
+    findings = scan_tree(path)
+    if findings:
+        raise SystemExit(
+            "privacy scan failed before initial commit:\n"
+            + "\n".join(f.format() for f in findings)
+        )
+    subprocess.run(["git", "-C", str(path), "init"], capture_output=True)
+    for rel in _template_rel_paths():
+        target = path / rel
+        if target.is_file():
+            subprocess.run(
+                ["git", "-C", str(path), "add", "--", rel],
+                capture_output=True,
+            )
     subprocess.run(
         [
             "git",

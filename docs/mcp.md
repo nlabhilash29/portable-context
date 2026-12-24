@@ -1,9 +1,14 @@
 # MCP
 
 `pctx mcp` is a Model Context Protocol server for one instance. Default
-transport is **stdio**. `pctx mcp --http --port` (or `pctx mcp serve --http
---port`) serves streamable HTTP at `/mcp` with the same tools. It is
-read-only except `propose_update`, which writes `inbox/` only.
+transport is **stdio**. `pctx mcp --http --port` serves streamable HTTP at
+`/mcp` with the same tools. It is read-only except `propose_update`, which
+writes `inbox/` only. Health is `GET /health` (no auth).
+
+HTTP MCP does not serve `privacy: instance_only` bundle content unless
+`PCTX_MCP_SERVE_INSTANCE_ONLY` is set. Stdio MCP may read instance_only
+bundles, including attached ones. Dest/upload export always omits
+instance_only attached bundles.
 
 Remote connectors (grok.com, Claude, ChatGPT) need the HTTP URL, not stdio.
 See [connectors.md](connectors.md). Do not deploy the bundled Render

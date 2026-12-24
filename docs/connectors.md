@@ -1,6 +1,6 @@
 # Remote MCP (streamable HTTP)
 
-`pctx mcp --http` (or `pctx mcp serve --http --port`) serves the **same**
+`pctx mcp --http` serves the **same**
 per-project tools as stdio (`list_projects`, `get_project_context`,
 `search_context` / `read_note` with `project`, `propose_update` into `inbox/`)
 over streamable HTTP at `/mcp`.
@@ -41,7 +41,6 @@ pip install "portable-context[mcp] @ git+https://github.com/nlabhilash29/portabl
 export PCTX_MCP_TOKEN="$(openssl rand -hex 32)"
 export PCTX_PATH=~/.portable-context
 pctx mcp --http --host 0.0.0.0 --port 8000
-# equivalent: pctx mcp serve --http --port 8000
 ```
 
 Endpoint: `http://127.0.0.1:8000/mcp`. Health: `GET /health`.
