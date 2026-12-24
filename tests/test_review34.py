@@ -15,6 +15,7 @@ _HUNT = "hunt" + "er"
 _HORSE = "correct" + "horsebattery"
 _SECRETS = (_FISH, _HUNT, _A, _HORSE, "hunter2")
 _FIXTURE = Path(__file__).parent / "fixtures" / "review34_5adff07_spans.json"
+_FIXTURE_48 = Path(__file__).parent / "fixtures" / "review36_48ce175_spans.json"
 
 
 def _review34_corpus() -> list[str]:
@@ -145,23 +146,27 @@ def _secret_indices(blob: str) -> set[int]:
 def test_differential_fuzz_secrets_do_not_survive() -> None:
     blobs = _review34_corpus()
     expected = json.loads(_FIXTURE.read_text(encoding="utf-8"))
-    assert len(expected) == len(blobs)
+    expected_48 = json.loads(_FIXTURE_48.read_text(encoding="utf-8"))
+    assert len(expected) == len(blobs) == len(expected_48)
     dummy = Path("<mem>")
-    for blob, old_spans in zip(blobs, expected, strict=True):
+    for blob, old_spans, old_48 in zip(blobs, expected, expected_48, strict=True):
         new_spans = sensitive_spans(blob)
         # Trailing JSON ``\\n`` / ``\\r`` / ``\\t`` may sit in a 5adff07 span
         # because that commit ate decoded escapes; #33 left them outside for
-        # idempotence. Secret characters those spans covered must stay covered.
-        missing = (_cover(old_spans) & _secret_indices(blob)) - _cover(new_spans)
-        assert not missing, (blob, sorted(missing)[:24], old_spans, new_spans)
+        # idempotence. Secret characters 5adff07 *or* 48ce175 redacted must
+        # stay covered.
+        prior = (_cover(old_spans) | _cover(old_48)) & _secret_indices(blob)
+        missing = prior - _cover(new_spans)
+        assert not missing, (blob, sorted(missing)[:24], old_spans, old_48, new_spans)
         out = redact(blob)
         assert redact(out) == out, (blob, out, redact(out))
         findings = findings_from_text(dummy, blob)
         old_out = _join_redact(blob, old_spans)
+        old_out_48 = _join_redact(blob, old_48)
         for needle in _SECRETS:
             if needle not in blob:
                 continue
-            if needle not in old_out:
+            if needle not in old_out or needle not in old_out_48:
                 assert needle not in out, (blob, out, needle)
             if needle not in out:
                 for finding in findings:

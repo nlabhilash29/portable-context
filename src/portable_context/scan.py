@@ -94,6 +94,9 @@ _AUTH_KEY = r"authorization"
 _REDACTED_PLACEHOLDER_RE = re.compile(
     r"^\[REDACTED:[a-z0-9_]+(?::[a-z0-9_]+)*\]$"
 )
+_REDACTED_ANYWHERE_RE = re.compile(
+    r"\[REDACTED:[a-z0-9_]+(?::[a-z0-9_]+)*\]"
+)
 _REDACT_FIXPOINT_CAP = 4
 _YAML_NODE_PROP_RE = re.compile(
     r"[&*][A-Za-z0-9_-]+|!!?[A-Za-z0-9_-]+|!<[^>\s]+>"
@@ -1123,11 +1126,13 @@ def _looks_like_continued_value(stripped: str) -> bool:
     return any(_word_is_credential_like(part) for part in parts)
 
 
-def _run_has_leftover_cred(raw: str) -> bool:
-    """True when a leftover token (glued or split) is credential-like.
+def _glued_run_is_leftover_cred(raw: str) -> bool:
+    """5adff07 glued-run leftover: no marker stripping, including a leading ``\\t``.
 
-    The glued run is judged as 5adff07 did: no marker stripping, including a
-    leading ``\\t``. A leftover ``swordfish\\n[REDACTED:…]`` stays mixed-case.
+    A leftover secret glued to ``[REDACTED:…]`` stays mixed-case so it is not
+    dropped. A run that *starts* with a marker is *not* leftover here because
+    the marker prefix fails the credential-like check; the peeled judgment
+    still sees the suffix.
     """
     stripped_tok = raw.strip().strip("'\"").lstrip(":=").strip().rstrip(".,;")
     redacted_tok = _lstrip_json_ws_escapes(stripped_tok)
@@ -1147,6 +1152,19 @@ def _run_has_leftover_cred(raw: str) -> bool:
         return _cli_option_is_leftover_cred(name, val)
     stripped = _strip_leftover_token(raw)
     return bool(stripped and _word_is_credential_like(stripped))
+
+
+def _run_has_leftover_cred(raw: str) -> bool:
+    """True when a leftover token (glued or split) is credential-like.
+
+    Union of two glued judgments (both can only add detections):
+    5adff07 no-peel, and 48ce175 after stripping ``[REDACTED:…]`` markers.
+    Pieces split on ``\\[nrt]`` are still unioned by ``_line_cred_starts``.
+    """
+    if _glued_run_is_leftover_cred(raw):
+        return True
+    peeled = _REDACTED_ANYWHERE_RE.sub("", raw)
+    return peeled != raw and _glued_run_is_leftover_cred(peeled)
 
 
 def _json_ws_pieces(raw: str, origin: int) -> list[tuple[int, str]]:
@@ -1175,7 +1193,8 @@ def _line_cred_starts(text: str, line_start: int, line_end: int) -> list[int]:
     or ``len(line)``: those collide across files and miss secrets.
 
     Splitting on JSON ``\\n`` / ``\\r`` / ``\\t`` may only add detections: the
-    glued run is judged as before, then each piece, and the union is kept.
+    glued run is judged without peeling *and* after peeling ``[REDACTED:…]``,
+    then each piece, and the union is kept.
     """
     if line_end > line_start and text[line_end - 1] == "\r":
         line_end -= 1
@@ -1701,9 +1720,8 @@ def _collect_spans(
             ):
                 continue
             # Value after a JSON-escaped newline: the unescaped walker owns it.
-            # Keep matches whose token itself contains an escaped newline.
-            # ``\\r`` is not a walker line break, so leftover still judges it.
-            if "\\n" in raw and "\\n" not in token:
+            # Keep matches whose token itself contains an escaped newline or CR.
+            if ("\\n" in raw or "\\r" in raw) and "\\n" not in token and "\\r" not in token:
                 continue
             if "\n" in raw or "\\n" in raw:
                 if token == "-" or _MAPPING_CHILD_RE.match(token):
@@ -1862,6 +1880,33 @@ def _json_ws_view(text: str) -> tuple[str, list[int]] | None:
     return "".join(parts), orig_map
 
 
+def _only_redaction_markers(text: str) -> bool:
+    """True when every non-whitespace character sits inside a ``[REDACTED:…]``."""
+    if "[REDACTED:" not in text:
+        return False
+    leftover = _REDACTED_ANYWHERE_RE.sub("", text)
+    return not leftover or leftover.isspace()
+
+
+def _peel_redaction_markers(text: str) -> tuple[str, list[int]]:
+    """Delete ``[REDACTED:…]`` markers; map peeled indexes to original."""
+    if "[REDACTED:" not in text:
+        return text, list(range(len(text) + 1))
+    parts: list[str] = []
+    orig_map: list[int] = []
+    pos = 0
+    for match in _REDACTED_ANYWHERE_RE.finditer(text):
+        if match.start() > pos:
+            parts.append(text[pos : match.start()])
+            orig_map.extend(range(pos, match.start()))
+        pos = match.end()
+    if pos < len(text):
+        parts.append(text[pos:])
+        orig_map.extend(range(pos, len(text)))
+    orig_map.append(len(text))
+    return "".join(parts), orig_map
+
+
 def _sensitive_one(
     text: str, extra: list[re.Pattern[str]]
 ) -> list[tuple[int, int, str]]:
@@ -1871,25 +1916,57 @@ def _sensitive_one(
     spans = _collect_spans(text, extra=extra, uuid_hex=[], origin=0, mode="multi")
     stripped, orig_map = _lstrip_line_view(text)
     uuid_hex_s = _uuid_hex_spans(stripped)
-    lines = stripped.splitlines(keepends=True)
-    max_len = max((len(line) for line in lines), default=0)
-    if max_len <= LINE_SCAN_LIMIT:
+    n = len(stripped)
+    max_len = 0
+    i = 0
+    while i < n:
+        end = _phys_line_end(stripped, i)
+        max_len = max(max_len, end - i)
+        i = end + 1 if end < n and stripped[end] == "\n" else n
+    # Short files, or short *lines* with no markers, stay one collect so a
+    # JSON-unescaped CR is still one leftover line. Marker-heavy fixpoint
+    # output walks physical lines and skips marker-only rows.
+    if max_len <= LINE_SCAN_LIMIT and (
+        "[REDACTED:" not in stripped or n <= LINE_SCAN_LIMIT
+    ):
         raw = _collect_spans(
             stripped, extra=extra, uuid_hex=uuid_hex_s, origin=0, mode="single"
         )
         spans.extend(_map_stripped_spans(raw, orig_map))
         return spans
     pos = 0
-    for line in lines:
-        phys_end = _phys_line_end(line, 0)
+    while pos < n:
+        end = _phys_line_end(stripped, pos)
+        line_end = end + 1 if end < n and stripped[end] == "\n" else n
+        line = stripped[pos:line_end]
+        if _only_redaction_markers(line):
+            pos = line_end
+            continue
+        phys_end = end - pos
+        has_pw = (
+            PASSWORD_ASSIGN_RE.search(line) is not None
+            or PASSWORD_FLAG_RE.search(line) is not None
+        )
+        if "[REDACTED:" in line and not has_pw:
+            peeled, pmap = _peel_redaction_markers(line)
+            last = len(pmap) - 1
+            raw = [
+                (pmap[s] + pos, pmap[e] + pos, rule)
+                for s, e, rule in _collect_spans(
+                    peeled,
+                    extra=extra,
+                    uuid_hex=[],
+                    origin=0,
+                    mode="single",
+                )
+                if 0 <= s <= last and 0 <= e <= last
+            ]
+            spans.extend(_map_stripped_spans(raw, orig_map))
+            pos = line_end
+            continue
         windowed = len(line) > LINE_SCAN_LIMIT
         phys_creds = (
-            _line_cred_starts(line, 0, phys_end)
-            if (
-                PASSWORD_ASSIGN_RE.search(line) is not None
-                or PASSWORD_FLAG_RE.search(line) is not None
-            )
-            else None
+            _line_cred_starts(line, 0, phys_end) if has_pw else None
         )
         for local, chunk in _iter_line_windows(line):
             raw = _collect_spans(
@@ -1903,7 +1980,7 @@ def _sensitive_one(
                 phys_line_end=phys_end if windowed else None,
             )
             spans.extend(_map_stripped_spans(raw, orig_map))
-        pos += len(line)
+        pos = line_end
     return spans
 
 
@@ -1912,6 +1989,8 @@ def sensitive_spans(
 ) -> list[tuple[int, int, str]]:
     """One rule set for tree scan, redact(), and scan_proposal_text()."""
     extra = extra or []
+    if not extra and _only_redaction_markers(text):
+        return []
     spans = _sensitive_one(text, extra)
     view = _json_ws_view(text)
     if view is not None:
@@ -1941,19 +2020,6 @@ def _redact_join(text: str, spans: list[tuple[int, int, str]]) -> str:
         last = max(last, end)
     parts.append(text[last:])
     return "".join(parts)
-
-
-def _needs_another_pass(text: str) -> bool:
-    """True when a later pass might still hide leftovers next to markers."""
-    if "[REDACTED:" not in text:
-        return False
-    if "\\n[REDACTED:" in text or "\\r[REDACTED:" in text or "\\t[REDACTED:" in text:
-        return True
-    if PASSWORD_KEY_LINE_RE.search(text) is not None:
-        return True
-    if PASSWORD_ASSIGN_RE.search(text) is not None:
-        return True
-    return False
 
 
 def _join_mapped(
@@ -1993,7 +2059,7 @@ def _redact_until_stable(
     union: list[tuple[int, int, str]] = list(first)
     cur, to_orig = _join_mapped(text, first, list(range(len(text))))
     for _ in range(_REDACT_FIXPOINT_CAP - 1):
-        if cur == text or not _needs_another_pass(cur):
+        if cur == text:
             break
         spans = sensitive_spans(cur, extra=extra)
         if not spans:

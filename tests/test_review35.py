@@ -10,6 +10,7 @@ from portable_context.scan import findings_from_text, redact, sensitive_spans
 
 from tests.test_review34 import (
     _FIXTURE,
+    _FIXTURE_48,
     _cover,
     _join_redact,
     _review34_corpus,
@@ -86,7 +87,8 @@ def test_block_scalar_fuzz_blobs_are_idempotent_and_hide_hunter() -> None:
 def test_redact_fixpoint_and_secrets_do_not_survive() -> None:
     blobs = _review34_corpus()
     expected = json.loads(_FIXTURE.read_text(encoding="utf-8"))
-    assert len(expected) == len(blobs)
+    expected_48 = json.loads(_FIXTURE_48.read_text(encoding="utf-8"))
+    assert len(expected) == len(blobs) == len(expected_48)
     rng = random.Random(35)
     blobs.extend(
         [
@@ -112,13 +114,15 @@ def test_redact_fixpoint_and_secrets_do_not_survive() -> None:
         findings = findings_from_text(dummy, blob)
         if i < extra_start:
             old_spans = expected[i]
-            missing = (_cover(old_spans) & _secret_indices(blob)) - _cover(
-                sensitive_spans(blob)
-            )
-            assert not missing, (blob, sorted(missing)[:24], old_spans)
+            old_48 = expected_48[i]
+            prior = (_cover(old_spans) | _cover(old_48)) & _secret_indices(blob)
+            missing = prior - _cover(sensitive_spans(blob))
+            assert not missing, (blob, sorted(missing)[:24], old_spans, old_48)
             old_out = _join_redact(blob, old_spans)
+            old_out_48 = _join_redact(blob, old_48)
         else:
             old_out = None
+            old_out_48 = None
         for needle in _SECRETS:
             if needle not in blob:
                 continue
@@ -128,6 +132,7 @@ def test_redact_fixpoint_and_secrets_do_not_survive() -> None:
             must_hide = (
                 old_out is None
                 or needle not in old_out
+                or (old_out_48 is not None and needle not in old_out_48)
                 or needle in (_A, "hunter2")
                 or "\\n" + _RED in blob
                 or "\\r" + _RED in blob
