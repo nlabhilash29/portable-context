@@ -14,10 +14,6 @@ template**, then `pctx init`.
 3. Install the CLI from that copy (or from this upstream).
 4. Create your **private instance** (next section).
 
-If GitHub does not show the green **Use this template** button yet, the
-captain still needs to enable Template repository in Settings (the
-integration token used here got `403` on `PATCH is_template=true`).
-
 ## 1. Install the CLI
 
 ```bash

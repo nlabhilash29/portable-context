@@ -344,8 +344,7 @@ global `pctx install` until slice 3.
 
 Out of this milestone: OAuth for ChatGPT custom MCP, applying the Render
 blueprint (captain's word), Gemini global install (docs already),
-auto-distill into the right bundle from hook cwd heuristics. `is_template`
-on GitHub if the integration token cannot PATCH the repo.
+auto-distill into the right bundle from hook cwd heuristics.
 
 ## Decision log
 

@@ -80,10 +80,6 @@ pctx import --from ~/notes --dry-run    # any folder layout; scanner prints firs
 # pctx pull learning --allow-private --harness claude-project --dest ~/pctx-out/claude
 ```
 
-If GitHub still shows **Fork** instead of **Use this template**, enable
-Template repository in the repo Settings (the automation token cannot PATCH
-`is_template`).
-
 ## Five-minute harness quickstarts
 
 Synthetic slug: `atlas` from `examples/jordan-vale`. Copy-paste, then swap
