@@ -172,6 +172,42 @@ def _find_by_id(instance_root: Path, ident: str) -> Path | None:
     return None
 
 
+def _concept_bundle_owner(instance_root: Path, path: Path) -> str | None:
+    """Owning bundle of one on-disk concept, or None when it is shared.
+
+    Path under ``projects/<dir>/`` wins (invalid folder names included).
+    Else the ``project:`` field, including invalid-slug tags as a hidden
+    owner. Else shared.
+    """
+    from portable_context.bundle import owning_project_slug
+
+    meta, _ = split_frontmatter(path.read_text(encoding="utf-8"))
+    return owning_project_slug(instance_root, path, meta)
+
+
+def _require_single_supersede_owner(
+    instance_root: Path, old_ids: list[str]
+) -> tuple[bool, str | None]:
+    """Return ``(found, owner)`` for every superseded concept that exists.
+
+    ``owner`` is ``None`` when the single owner is shared. Missing ids are
+    skipped. Mixed owners are a move between bundles.
+    """
+    owners: set[str | None] = set()
+    for old_id in old_ids:
+        path = _find_by_id(instance_root, old_id)
+        if path is None:
+            continue
+        owners.add(_concept_bundle_owner(instance_root, path))
+    if len(owners) > 1:
+        raise ValueError(
+            "supersede cannot move content between bundles; propose a new concept instead"
+        )
+    if not owners:
+        return False, None
+    return True, next(iter(owners))
+
+
 PRESERVE_ON_UPDATE = ("created_at", "generated", "verified", "privacy", "core")
 
 
@@ -256,6 +292,18 @@ def apply_proposal(
             raise ValueError(
                 f"refusing to change bundle for {ident!r}; propose a new concept instead"
             )
+    if action == "supersede":
+        old_ids = [str(x) for x in (meta.get("supersedes") or [])]
+        found, owner = _require_single_supersede_owner(instance_root, old_ids)
+        if found:
+            if tagged:
+                if tagged != owner:
+                    raise ValueError(
+                        "supersede cannot move content between bundles; "
+                        "propose a new concept instead"
+                    )
+            elif owner is not None:
+                meta["project"] = owner
     concept_meta = _concept_meta(meta, update=updating)
     today = datetime.now(timezone.utc).date().isoformat()
     concept_meta["updated_at"] = today
@@ -287,8 +335,6 @@ def apply_proposal(
         return existing
 
     if action == "supersede":
-        dest = destination_for(concept_meta, instance_root)
-        dest.parent.mkdir(parents=True, exist_ok=True)
         old_ids = [str(x) for x in (meta.get("supersedes") or [])]
         if ident and ident in old_ids:
             raise ValueError(
@@ -298,6 +344,7 @@ def apply_proposal(
             raise ValueError(
                 f"refusing to supersede: new id {ident!r} already exists at {existing}"
             )
+        dest = destination_for(concept_meta, instance_root)
         if dest.exists():
             occupying = parse_concept(dest)
             occ_id = occupying.id if occupying is not None else None
@@ -306,6 +353,7 @@ def apply_proposal(
                 raise ValueError(
                     f"refusing to supersede: {dest} is occupied by {label}"
                 )
+        dest.parent.mkdir(parents=True, exist_ok=True)
         archive = instance_root / "archive"
         archive.mkdir(parents=True, exist_ok=True)
         for old_id in old_ids:

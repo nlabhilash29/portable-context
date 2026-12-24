@@ -120,6 +120,16 @@ def test_project_dest_uses_full_id_and_refuses_collision(jordan: Path) -> None:
 
 
 def test_supersede_refuses_existing_id_not_in_supersedes(jordan: Path) -> None:
+    lesson = jordan / "projects" / "atlas" / "knowledge" / "lesson.atlas-stay.md"
+    lesson.parent.mkdir(parents=True, exist_ok=True)
+    lesson.write_text(
+        "---\n"
+        "type: lesson\nid: lesson.atlas-stay\ntitle: Stay\n"
+        "permalink: lesson-atlas-stay\nstatus: active\nprivacy: public_ok\n"
+        "generated: false\nverified: true\n"
+        "---\n\nStay in atlas.\n",
+        encoding="utf-8",
+    )
     proposal = propose(
         jordan,
         meta={
@@ -127,7 +137,7 @@ def test_supersede_refuses_existing_id_not_in_supersedes(jordan: Path) -> None:
             "id": "project.atlas",
             "title": "Clash id",
             "project": "atlas",
-            "supersedes": ["lesson.prototype-before-abstraction"],
+            "supersedes": ["lesson.atlas-stay"],
         },
         body="Should not write.\n",
         action="supersede",

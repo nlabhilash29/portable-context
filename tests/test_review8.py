@@ -264,6 +264,16 @@ def test_supersede_archives_before_write_same_dest(jordan: Path) -> None:
 
 
 def test_supersede_refuses_occupied_dest_and_same_id(jordan: Path) -> None:
+    lesson = jordan / "projects" / "atlas" / "knowledge" / "lesson.atlas-stay.md"
+    lesson.parent.mkdir(parents=True, exist_ok=True)
+    lesson.write_text(
+        "---\n"
+        "type: lesson\nid: lesson.atlas-stay\ntitle: Stay\n"
+        "permalink: lesson-atlas-stay\nstatus: active\nprivacy: public_ok\n"
+        "generated: false\nverified: true\n"
+        "---\n\nStay in atlas.\n",
+        encoding="utf-8",
+    )
     proposal = propose(
         jordan,
         meta={
@@ -271,7 +281,7 @@ def test_supersede_refuses_occupied_dest_and_same_id(jordan: Path) -> None:
             "id": "work.atlas",
             "title": "Clash",
             "project": "atlas",
-            "supersedes": ["lesson.prototype-before-abstraction"],
+            "supersedes": ["lesson.atlas-stay"],
         },
         body="Should not write.\n",
         action="supersede",
