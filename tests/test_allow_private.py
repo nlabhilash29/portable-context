@@ -677,3 +677,142 @@ def test_allow_private_refuses_file_dest_and_file_parent(
     assert "directory" in parent_blob.lower()
     assert "Traceback" not in parent_blob
     assert "NotADirectoryError" not in parent_blob
+
+
+def test_allow_private_refuses_case_variant_git_entry(
+    jordan: Path, tmp_path: Path
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    dest = tmp_path / "case-git"
+    nested = dest / "claude-project"
+    nested.mkdir(parents=True)
+    (nested / ".Git").write_text("gitdir: ../hidden.git\n", encoding="utf-8")
+    with pytest.raises(BundleError, match="git repo"):
+        pull_projects(
+            jordan,
+            ["private-lab"],
+            dest,
+            allow_private=True,
+            harnesses=["claude-project"],
+        )
+    assert not (nested / "private-lab" / "instructions.md").exists()
+
+
+def test_allow_private_refuses_unlistable_subdir(
+    jordan: Path, tmp_path: Path
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root can list mode-000 directories")
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    dest = tmp_path / "unlistable"
+    blocked = dest / "blocked"
+    nested = blocked / "hidden-repo"
+    nested.mkdir(parents=True)
+    subprocess.run(["git", "init"], cwd=nested, check=True, capture_output=True)
+    blocked.chmod(0)
+    try:
+        with pytest.raises(BundleError, match="cannot list directory"):
+            pull_projects(jordan, ["private-lab"], dest, allow_private=True)
+        assert not (dest / "AGENTS.md").exists()
+        cli = CliRunner().invoke(
+            main,
+            [
+                "pull",
+                "private-lab",
+                "--path",
+                str(jordan),
+                "--allow-private",
+                "--dest",
+                str(dest),
+            ],
+        )
+        blob = _cli_blob(cli)
+        assert cli.exit_code != 0
+        assert "Traceback" not in blob
+        assert "cannot list directory" in blob.lower() or "refusing" in blob.lower()
+    finally:
+        blocked.chmod(0o755)
+
+
+def test_allow_private_mode_444_dir_is_clean_error(
+    jordan: Path, tmp_path: Path
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root bypasses directory mode bits")
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    dest = tmp_path / "mode444"
+    locked = dest / "locked"
+    dest.mkdir()
+    locked.mkdir()
+    (locked / "note.txt").write_text("inside\n", encoding="utf-8")
+    locked.chmod(0o444)
+    try:
+        with pytest.raises(BundleError, match="cannot list directory|cannot stat"):
+            pull_projects(jordan, ["private-lab"], dest, allow_private=True)
+        cli = CliRunner().invoke(
+            main,
+            [
+                "pull",
+                "private-lab",
+                "--path",
+                str(jordan),
+                "--allow-private",
+                "--dest",
+                str(dest),
+            ],
+        )
+        blob = _cli_blob(cli)
+        assert cli.exit_code != 0
+        assert "Traceback" not in blob
+        assert "PermissionError" not in blob
+    finally:
+        locked.chmod(0o755)
+
+
+def test_allow_private_warns_when_gitignore_does_not_ignore_all(
+    jordan: Path, tmp_path: Path
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    dest = tmp_path / "partial-ignore"
+    dest.mkdir()
+    (dest / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+    result = CliRunner().invoke(
+        main,
+        [
+            "pull",
+            "private-lab",
+            "--path",
+            str(jordan),
+            "--allow-private",
+            "--harness",
+            "grok-bot",
+            "--dest",
+            str(dest),
+        ],
+    )
+    blob = _cli_blob(result)
+    assert result.exit_code == 0, blob
+    assert (dest / ".gitignore").read_text(encoding="utf-8") == "*.tmp\n"
+    assert "may not ignore" in blob.lower()
+
+    dest_ok = tmp_path / "star-ignore"
+    dest_ok.mkdir()
+    (dest_ok / ".gitignore").write_text("/*\n", encoding="utf-8")
+    ok = CliRunner().invoke(
+        main,
+        [
+            "pull",
+            "private-lab",
+            "--path",
+            str(jordan),
+            "--allow-private",
+            "--harness",
+            "grok-bot",
+            "--dest",
+            str(dest_ok),
+        ],
+    )
+    ok_blob = _cli_blob(ok)
+    assert ok.exit_code == 0, ok_blob
+    assert (dest_ok / ".gitignore").read_text(encoding="utf-8") == "/*\n"
+    assert "may not ignore" not in ok_blob.lower()

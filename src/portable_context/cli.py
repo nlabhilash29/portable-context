@@ -162,7 +162,7 @@ def pull(
                 dry_run=dry_run,
                 allow_private=allow_private,
             )
-        except (BundleError, ConceptParseError, ValueError) as exc:
+        except (BundleError, ConceptParseError, ValueError, OSError) as exc:
             raise click.ClickException(str(exc)) from exc
         click.echo(f"instance: {root}")
         prefix = "DRY-RUN would write:" if dry_run else "wrote:"
@@ -182,7 +182,7 @@ def pull(
             dry_run=dry_run,
             skip_install=skip_install,
         )
-    except (BundleError, SystemExit) as exc:
+    except (BundleError, SystemExit, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"instance: {root}")
     prefix = "DRY-RUN would write:" if dry_run else "wrote:"

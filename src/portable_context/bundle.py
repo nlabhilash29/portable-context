@@ -147,32 +147,62 @@ _SYMLINK_WALK_SKIP = {
 }
 
 
+def _walk_onerror(err: OSError) -> None:
+    """Fail closed when a directory cannot be listed."""
+    target = getattr(err, "filename", None) or err
+    raise BundleError(f"refusing to operate: cannot list directory {target}") from err
+
+
+def _is_symlink_or_raise(path: Path) -> bool:
+    try:
+        return path.is_symlink()
+    except OSError as exc:
+        raise BundleError(f"refusing to operate: cannot stat {path}") from exc
+
+
 def collect_symlinks(root: Path) -> list[Path]:
     """Every symlink under ``root`` (does not follow symlink directories)."""
     root = Path(root)
     found: list[Path] = []
-    if not root.exists():
-        return found
-    if root.is_symlink():
-        return [root]
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    try:
+        if not root.exists():
+            return found
+        if root.is_symlink():
+            return [root]
+    except OSError as exc:
+        raise BundleError(f"refusing to operate: cannot stat {root}") from exc
+    for dirpath, dirnames, filenames in os.walk(
+        root, followlinks=False, onerror=_walk_onerror
+    ):
         base = Path(dirpath)
-        dirnames[:] = [
-            d
-            for d in dirnames
-            if d not in _SYMLINK_WALK_SKIP and not (base / d).is_symlink()
-        ]
+        kept: list[str] = []
+        for name in dirnames:
+            if name in _SYMLINK_WALK_SKIP:
+                continue
+            child = base / name
+            if _is_symlink_or_raise(child):
+                found.append(child)
+                continue
+            kept.append(name)
+        dirnames[:] = kept
         try:
             names = list(Path(dirpath).iterdir())
-        except OSError:
-            continue
+        except OSError as exc:
+            raise BundleError(
+                f"refusing to operate: cannot list directory {dirpath}"
+            ) from exc
         for path in names:
-            try:
-                if path.is_symlink():
-                    found.append(path)
-            except OSError:
-                continue
-    return found
+            if _is_symlink_or_raise(path):
+                found.append(path)
+    # unique preserve order
+    seen: set[str] = set()
+    out: list[Path] = []
+    for path in found:
+        key = str(path)
+        if key not in seen:
+            seen.add(key)
+            out.append(path)
+    return out
 
 
 def _symlinks_along(base: Path, target: Path) -> list[Path]:
@@ -210,8 +240,8 @@ def _symlink_components(path: Path) -> list[Path]:
         try:
             if current.is_symlink():
                 found.append(current)
-        except OSError:
-            pass
+        except OSError as exc:
+            raise BundleError(f"refusing to operate: cannot stat {current}") from exc
         parent = current.parent
         if parent == current:
             break
@@ -224,9 +254,14 @@ def collect_dest_symlinks(dest: Path) -> list[Path]:
     dest = Path(dest).expanduser()
     found: list[Path] = []
     found.extend(_symlink_components(dest))
-    if dest.is_symlink():
+    try:
+        dest_is_link = dest.is_symlink()
+        dest_is_dir = dest.exists() and dest.is_dir()
+    except OSError as exc:
+        raise BundleError(f"refusing to operate: cannot stat {dest}") from exc
+    if dest_is_link:
         return found
-    if dest.exists() and dest.is_dir():
+    if dest_is_dir:
         found.extend(collect_symlinks(dest))
     for rel in (
         "AGENTS.md",
@@ -322,32 +357,53 @@ def _resolve_nonstrict(path: Path) -> Path:
 _DEST_GIT_WALK_MAX_DEPTH = 64
 
 
+def _name_is_git_entry(name: str) -> bool:
+    return name.casefold() == ".git"
+
+
 def looks_like_bare_repo(path: Path) -> bool:
     """True when ``path`` holds HEAD, objects/, and refs/ (bare git repo)."""
     path = Path(path)
     try:
         if path.is_symlink() or not path.is_dir():
             return False
+        names = {entry.casefold() for entry in os.listdir(path)}
+        if not {"head", "objects", "refs"} <= names:
+            return False
         head = path / "HEAD"
         objects = path / "objects"
         refs = path / "refs"
+        # Prefer the canonical names; fall back to the case-folded listing.
+        if not (head.exists() or head.is_symlink()):
+            head = next(path / n for n in os.listdir(path) if n.casefold() == "head")
+        if not (objects.exists() or objects.is_symlink()):
+            objects = next(
+                path / n for n in os.listdir(path) if n.casefold() == "objects"
+            )
+        if not (refs.exists() or refs.is_symlink()):
+            refs = next(path / n for n in os.listdir(path) if n.casefold() == "refs")
         head_ok = head.is_symlink() or head.is_file()
         objects_ok = objects.is_symlink() or objects.is_dir()
         refs_ok = refs.is_symlink() or refs.is_dir()
         return bool(head_ok and objects_ok and refs_ok)
-    except OSError:
-        return False
+    except OSError as exc:
+        raise BundleError(f"refusing to operate: cannot inspect {path}") from exc
 
 
 def has_git_marker(path: Path) -> bool:
     """True when ``path`` has a ``.git`` entry or looks like a bare repo."""
     path = Path(path)
-    marker = path / ".git"
     try:
-        if marker.exists() or marker.is_symlink():
-            return True
-    except OSError:
-        return True
+        if path.is_dir() and not path.is_symlink():
+            for name in os.listdir(path):
+                if _name_is_git_entry(name):
+                    return True
+        else:
+            marker = path / ".git"
+            if marker.exists() or marker.is_symlink():
+                return True
+    except OSError as exc:
+        raise BundleError(f"refusing to operate: cannot inspect {path}") from exc
     return looks_like_bare_repo(path)
 
 
@@ -361,56 +417,75 @@ def dest_git_worktree(dest: Path) -> Path | None:
     """
     resolved = _resolve_nonstrict(dest)
     probe = resolved
-    while not probe.exists() and probe.parent != probe:
-        probe = probe.parent
+    try:
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+    except OSError as exc:
+        raise BundleError(f"--allow-private dest is not usable: {resolved}") from exc
     for candidate in (probe, *probe.parents):
         if has_git_marker(candidate):
             return candidate
     return None
 
 
-def find_git_under_dest(dest: Path) -> Path | None:
-    """First git repo at or under existing ``dest``. Does not follow symlinks."""
+@dataclass
+class DestTreeScan:
+    """One dest walk: nested git markers, bare repos, and symlinks."""
+
+    git_at: Path | None = None
+    symlinks: list[Path] = field(default_factory=list)
+
+
+def scan_dest_tree(dest: Path) -> DestTreeScan:
+    """Walk existing ``dest`` once. Does not follow symlink directories."""
+    result = DestTreeScan()
     root = _resolve_nonstrict(dest)
     try:
-        if not root.exists() or root.is_symlink() or not root.is_dir():
-            return root if root.exists() and has_git_marker(root) else None
-    except OSError:
-        return root
-    if has_git_marker(root):
-        return root
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        if root.is_symlink():
+            result.symlinks.append(root)
+            return result
+        if not root.exists() or not root.is_dir():
+            return result
+    except OSError as exc:
+        raise BundleError(f"--allow-private dest is not usable: {root}") from exc
+
+    for dirpath, dirnames, filenames in os.walk(
+        root, followlinks=False, onerror=_walk_onerror
+    ):
         base = Path(dirpath)
         try:
             depth = len(base.relative_to(root).parts)
-        except ValueError:
-            return base
-        if depth >= _DEST_GIT_WALK_MAX_DEPTH:
-            if dirnames or filenames:
-                return base
-            dirnames[:] = []
-            continue
-        if ".git" in dirnames or ".git" in filenames:
-            return base
-        marker = base / ".git"
-        try:
-            if marker.is_symlink():
-                return base
-        except OSError:
-            return base
-        if base != root and looks_like_bare_repo(base):
-            return base
+        except ValueError as exc:
+            raise BundleError(
+                f"--allow-private dest walk escaped dest: {base}"
+            ) from exc
+        if depth >= _DEST_GIT_WALK_MAX_DEPTH and (dirnames or filenames):
+            raise BundleError(
+                "--allow-private refuses dest deeper than "
+                f"{_DEST_GIT_WALK_MAX_DEPTH} directories: {base}"
+            )
+        entries = list(dirnames) + list(filenames)
+        for name in entries:
+            child = base / name
+            if _name_is_git_entry(name):
+                result.git_at = result.git_at or base
+            if _is_symlink_or_raise(child):
+                result.symlinks.append(child)
+        if looks_like_bare_repo(base):
+            result.git_at = result.git_at or base
         kept: list[str] = []
         for name in dirnames:
             child = base / name
-            try:
-                if child.is_symlink():
-                    continue
-            except OSError:
-                return child
+            if _is_symlink_or_raise(child):
+                continue
             kept.append(name)
         dirnames[:] = kept
-    return None
+    return result
+
+
+def find_git_under_dest(dest: Path) -> Path | None:
+    """First git repo at or under existing ``dest``. Does not follow symlinks."""
+    return scan_dest_tree(dest).git_at
 
 
 def refuse_unusable_dest(dest: Path) -> None:
@@ -455,6 +530,22 @@ def refuse_git_under_dest(dest: Path) -> None:
             "--allow-private refuses dest that contains a git repo "
             f"({nested}); choose a local directory outside git"
         )
+
+
+def refuse_private_dest_tree(dest: Path) -> DestTreeScan:
+    """One dest walk: refuse nested git/bare repos and dest-tree symlinks."""
+    scan = scan_dest_tree(dest)
+    if scan.symlinks:
+        listing = "\n".join(f"  {p}" for p in scan.symlinks)
+        raise BundleError(
+            "refusing to operate: symlink(s) in instance or write targets:\n" + listing
+        )
+    if scan.git_at is not None:
+        raise BundleError(
+            "--allow-private refuses dest that contains a git repo "
+            f"({scan.git_at}); choose a local directory outside git"
+        )
+    return scan
 
 
 def _fs_case_insensitive(anchor: Path) -> bool:
@@ -544,7 +635,25 @@ def refuse_private_dest(root: Path, dest: Path, *, dest_text: str | None = None)
             "--allow-private refuses dest inside a git working tree "
             f"({git_root}); choose a local directory outside git"
         )
-    refuse_git_under_dest(dest_raw)
+    refuse_private_dest_tree(dest_raw)
+    dest_links = _symlink_components(dest_raw)
+    for rel in (
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        "render",
+        ".cursor",
+        "claude-project",
+        "chatgpt-project",
+        "grok-project",
+        "skills",
+    ):
+        dest_links.extend(_symlinks_along(dest_raw, dest_raw / rel))
+    if dest_links:
+        listing = "\n".join(f"  {p}" for p in dest_links)
+        raise BundleError(
+            "refusing to operate: symlink(s) in instance or write targets:\n" + listing
+        )
     if dest_inside_instance(root, dest_raw):
         raise BundleError(
             "--allow-private refuses dest inside the instance repo "
@@ -596,6 +705,28 @@ def _warn_private_export(slugs: list[str], dest: Path) -> None:
     )
 
 
+def _gitignore_ignores_private_output(text: str) -> bool:
+    for line in text.splitlines():
+        if line.strip() in {"*", "/*"}:
+            return True
+    return False
+
+
+def _warn_existing_gitignore(path: Path) -> None:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise BundleError(
+            f"--allow-private cannot read dest .gitignore: {path}"
+        ) from exc
+    if not _gitignore_ignores_private_output(text):
+        print(
+            "warning: existing dest .gitignore may not ignore the private output; "
+            f"add a line that is exactly * or /* in {path}",
+            file=sys.stderr,
+        )
+
+
 def _ensure_private_gitignore(dest: Path) -> Path | None:
     path = Path(dest) / ".gitignore"
     refuse_private_gitignore(dest)
@@ -604,6 +735,7 @@ def _ensure_private_gitignore(dest: Path) -> Path | None:
         fd = os.open(path, flags, 0o644)
     except FileExistsError:
         refuse_private_gitignore(dest)
+        _warn_existing_gitignore(path)
         return None
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -1596,11 +1728,15 @@ def validate_pull(
     """Same checks as a real pull: symlink, denied, ignored, unknown, exportable, harness."""
     root_raw = Path(root).expanduser()
     dest_raw = Path(dest).expanduser()
-    refuse_symlinks(root_raw, dest=dest_raw)
-    root = root_raw.resolve()
-    dest = dest_raw.resolve()
     if allow_private:
+        refuse_symlinks(root_raw)
+        root = root_raw.resolve()
+        dest = dest_raw.resolve()
         refuse_private_dest(root_raw, dest_raw)
+    else:
+        refuse_symlinks(root_raw, dest=dest_raw)
+        root = root_raw.resolve()
+        dest = dest_raw.resolve()
     names = list(harnesses) if harnesses is not None else ["cursor", "claude-code"]
     _validate_pull_harnesses(names)
     known = set(list_project_slugs(root, include_denied=True))
@@ -1912,30 +2048,19 @@ def write_dest_render(
             _warn_private_export(list(slugs), dest)
         return _planned_dest_paths(slugs, dest, names)
     planned = _plan_dest_outputs(root, slugs, names, mark_private=allow_private)
-    if allow_private:
-        refuse_unusable_dest(dest)
-        refuse_git_under_dest(dest)
-        for rel, _text in planned:
-            parent = dest.joinpath(*Path(rel).parts).parent
-            probe = parent
-            while True:
-                if probe.exists() and has_git_marker(probe):
-                    raise BundleError(
-                        "--allow-private refuses dest that contains a git repo "
-                        f"({probe}); choose a local directory outside git"
-                    )
-                if probe == dest or probe.parent == probe:
-                    break
-                probe = probe.parent
+    dest_existed = dest.exists()
     try:
         dest.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
+        label = "--allow-private dest" if allow_private else "dest"
         raise BundleError(
-            f"--allow-private dest must be a directory; cannot create {dest}: {exc}"
+            f"{label} must be a directory; cannot create {dest}: {exc}"
         ) from exc
     if allow_private:
+        refuse_unusable_dest(dest)
         refuse_private_gitignore(dest)
-        refuse_git_under_dest(dest)
+        if not dest_existed:
+            refuse_private_dest_tree(dest)
     _remove_generated_dest_outputs(dest, slugs, names)
     written = _commit_dest_outputs(dest, planned)
     if allow_private:
