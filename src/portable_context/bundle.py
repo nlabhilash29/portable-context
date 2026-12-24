@@ -104,7 +104,11 @@ def deny_projects(root: Path) -> set[str]:
     extra = (cfg.get("privacy") or {}).get("deny_projects") or []
     if not isinstance(extra, list):
         raise BundleError("privacy.deny_projects must be a list of slugs")
-    return {str(x).strip() for x in extra if str(x).strip()}
+    return {str(x).strip().casefold() for x in extra if str(x).strip()}
+
+
+def is_denied_slug(root: Path, slug: str) -> bool:
+    return slug.casefold() in deny_projects(root)
 
 
 def project_slug_for(root: Path, path: Path) -> str | None:
@@ -124,39 +128,115 @@ def bundle_dir(root: Path, slug: str) -> Path:
     return Path(root) / "projects" / slug
 
 
+def projects_dir(root: Path) -> Path | None:
+    """The instance ``projects/`` folder, or None if missing or a symlink."""
+    raw = Path(root) / "projects"
+    if raw.is_symlink() or not raw.is_dir():
+        return None
+    return raw
+
+
+def has_symlink_ancestor(root: Path, path: Path) -> bool:
+    """True if any path component from ``root`` to ``path`` is a symlink."""
+    try:
+        rel = Path(path).relative_to(Path(root))
+    except ValueError:
+        return True
+    current = Path(root)
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
+def bundle_is_safe(root: Path, slug: str) -> bool:
+    """False when the bundle dir, ``projects/``, or key files are symlinks.
+
+    Resolved path must sit inside the instance's real ``projects/`` directory.
+    """
+    projects = projects_dir(root)
+    if projects is None:
+        return False
+    if not slug or slug.startswith(("_", ".")) or slug in RESERVED_PROJECT_NAMES:
+        return False
+    if "/" in slug or "\\" in slug or slug in {".", ".."}:
+        return False
+    bdir = projects / slug
+    if bdir.is_symlink() or not bdir.is_dir():
+        return False
+    try:
+        resolved = bdir.resolve()
+        projects_real = projects.resolve()
+        resolved.relative_to(projects_real)
+    except (OSError, ValueError):
+        return False
+    if resolved.parent != projects_real:
+        return False
+    if (bdir / "manifest.yaml").is_symlink() or (bdir / "context.md").is_symlink():
+        return False
+    return True
+
+
+def safe_read_bundle_file(root: Path, slug: str, rel: str) -> str | None:
+    """Read a regular file inside a safe bundle. None on symlink or escape."""
+    if not bundle_is_safe(root, slug):
+        return None
+    candidate = Path(rel)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        return None
+    bdir = bundle_dir(root, slug)
+    path = bdir.joinpath(*candidate.parts) if candidate.parts else bdir
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        resolved = path.resolve()
+        resolved.relative_to(bdir.resolve())
+    except (OSError, ValueError):
+        return None
+    return path.read_text(encoding="utf-8")
+
+
 def list_project_slugs(root: Path, *, include_denied: bool = False) -> list[str]:
     root = Path(root).expanduser().resolve()
-    projects = root / "projects"
-    if not projects.is_dir():
+    projects = projects_dir(root)
+    if projects is None:
         return []
-    denied = deny_projects(root)
     slugs: list[str] = []
     for child in sorted(projects.iterdir()):
-        if not child.is_dir() or child.name.startswith(("_", ".")):
+        if child.is_symlink() or not child.is_dir() or child.name.startswith(("_", ".")):
             continue
-        if not (child / "context.md").is_file() and not (child / "manifest.yaml").is_file():
+        if not bundle_is_safe(root, child.name):
             continue
-        if not include_denied and child.name in denied:
+        ctx = child / "context.md"
+        man = child / "manifest.yaml"
+        if not ctx.is_file() and not man.is_file():
+            continue
+        if not include_denied and is_denied_slug(root, child.name):
+            continue
+        if bundle_is_ignored(root, child.name):
             continue
         slugs.append(child.name)
     return slugs
 
 
 def load_manifest(root: Path, slug: str) -> Manifest:
-    path = bundle_dir(root, slug) / "manifest.yaml"
+    if not bundle_is_safe(root, slug):
+        raise BundleError(f"unreadable project bundle {slug!r}")
     data: dict[str, Any] = {}
-    if path.is_file():
-        loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    text = safe_read_bundle_file(root, slug, "manifest.yaml")
+    if text is not None:
+        loaded = yaml.safe_load(text) or {}
         if not isinstance(loaded, dict):
-            raise BundleError(f"{path}: manifest must be a mapping")
+            raise BundleError(f"projects/{slug}/manifest.yaml: manifest must be a mapping")
         data = loaded
-    context = bundle_dir(root, slug) / "context.md"
     title = str(data.get("title") or slug)
     privacy = str(data.get("privacy") or "instance_only")
-    if context.is_file():
+    ctx_text = safe_read_bundle_file(root, slug, "context.md")
+    if ctx_text is not None:
         from portable_context.concept import parse_concept
 
-        concept = parse_concept(context)
+        concept = parse_concept(bundle_dir(root, slug) / "context.md")
         if concept is not None:
             title = str(data.get("title") or concept.title or slug)
             if "privacy" not in data:
@@ -201,7 +281,7 @@ def _load_yaml(path: Path) -> dict[str, Any]:
 
 
 def _read_ignore_patterns(path: Path) -> list[str]:
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         return []
     patterns: list[str] = []
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -294,13 +374,13 @@ def iter_real_files(folder: Path) -> list[Path]:
 
 
 def bundle_is_ignored(root: Path, slug: str) -> bool:
-    bdir = bundle_dir(root, slug)
-    return is_path_ignored(root, bdir) or is_path_ignored(root, bdir / "context.md")
+    """True when instance ``.pctxignore`` hides the whole bundle directory."""
+    return is_path_ignored(root, bundle_dir(root, slug))
 
 
 def bundle_omitted_from_export(root: Path, slug: str) -> bool:
     """True when dest/upload must not include this slug (fail closed)."""
-    if slug in deny_projects(root):
+    if is_denied_slug(root, slug):
         return True
     try:
         if load_manifest(root, slug).privacy == "instance_only":
@@ -311,9 +391,12 @@ def bundle_omitted_from_export(root: Path, slug: str) -> bool:
 
 
 def visible_attach(root: Path, slugs: list[str]) -> list[str]:
-    """Attach list with denied slugs removed (MCP list/get)."""
-    denied = deny_projects(root)
-    return [s for s in slugs if s not in denied]
+    """Attach list with denied and ignored slugs removed (MCP list/get)."""
+    return [
+        s
+        for s in slugs
+        if not is_denied_slug(root, s) and not bundle_is_ignored(root, s) and bundle_is_safe(root, s)
+    ]
 
 
 def _refuse_findings(label: str, text: str, extra: list[re.Pattern[str]] | None = None) -> None:
@@ -408,10 +491,14 @@ def _knowledge_slice(root: Path, slug: str, max_bytes: int) -> str:
 
 
 def _context_slice(root: Path, slug: str, max_bytes: int) -> str:
-    path = bundle_dir(root, slug) / "context.md"
-    if not path.is_file() or path.is_symlink() or is_path_ignored(root, path):
+    if not bundle_is_safe(root, slug):
         return ""
-    text = path.read_text(encoding="utf-8")
+    path = bundle_dir(root, slug) / "context.md"
+    if is_path_ignored(root, path):
+        return ""
+    text = safe_read_bundle_file(root, slug, "context.md")
+    if not text:
+        return ""
     from portable_context.concept import split_frontmatter
 
     _, body = split_frontmatter(text)
@@ -435,12 +522,13 @@ def render_bundle_markdown(
 ) -> str:
     """Compile thin core + named bundles (and attach, budgeted)."""
     root = Path(root).expanduser().resolve()
-    denied = deny_projects(root)
     seen: list[str] = []
     omitted_attached = 0
     for slug in slugs:
-        if slug in denied:
+        if is_denied_slug(root, slug):
             raise BundleError(f"project {slug!r} is denied (privacy.deny_projects)")
+        if not bundle_is_safe(root, slug):
+            raise BundleError(f"unreadable project bundle {slug!r}")
         if slug not in list_project_slugs(root, include_denied=True):
             raise BundleError(f"unknown project {slug!r}")
         if slug not in seen:
@@ -449,7 +537,7 @@ def render_bundle_markdown(
             for extra in load_manifest(root, slug).attach:
                 if extra in seen:
                     continue
-                if extra in denied or bundle_is_ignored(root, extra):
+                if is_denied_slug(root, extra) or bundle_is_ignored(root, extra) or not bundle_is_safe(root, extra):
                     omitted_attached += 1
                     continue
                 if not allow_instance_only:
@@ -507,7 +595,8 @@ def exportable_slugs(root: Path, slugs: list[str]) -> list[str]:
         manifest = load_manifest(root, slug)
         if manifest.privacy == "instance_only":
             raise BundleError(
-                f"project {slug!r} is instance_only; refusing dest AGENTS.md / upload export"
+                f"project {slug!r} is instance_only; refusing dest AGENTS.md / upload export. "
+                f"To opt in, set `privacy: public_ok` in projects/{slug}/manifest.yaml"
             )
         out.append(slug)
     return out
@@ -1028,7 +1117,7 @@ def apply_import_plan(
 ) -> Path:
     """Stage into a temp dir, scan, then atomically replace the dest bundle."""
     instance_root = Path(instance_root).expanduser().resolve()
-    if plan.slug in deny_projects(instance_root):
+    if is_denied_slug(instance_root, plan.slug):
         raise BundleError(f"project {plan.slug!r} is denied (privacy.deny_projects)")
     if plan.findings:
         raise BundleError(
@@ -1036,7 +1125,11 @@ def apply_import_plan(
             + "\n".join(f.format() for f in plan.findings)
         )
     extra = load_extra_patterns(instance_root)
+    if projects_dir(instance_root) is None and (instance_root / "projects").exists():
+        raise BundleError("refusing to import: projects/ is a symlink")
     dest = bundle_dir(instance_root, plan.slug)
+    if dest.is_symlink():
+        raise BundleError(f"refusing to import over symlink {dest}")
     if dest.exists() and not force and any(p for p in dest.iterdir() if not p.name.startswith(".")):
         raise BundleError(f"refusing to overwrite existing bundle {dest} (pass --force)")
 
@@ -1052,7 +1145,7 @@ def apply_import_plan(
             slug=plan.slug,
             title=title,
             privacy="instance_only",
-            source={"kind": "import", "path": str(plan.source)},
+            source={"kind": "import", "path": plan.source.name},
             attach=[],
             budgets=dict(DEFAULT_BUDGETS),
         )
@@ -1082,6 +1175,57 @@ def apply_import_plan(
         raise
 
 
+def _bundle_occupied(dest: Path) -> bool:
+    if dest.is_symlink():
+        return True
+    if not dest.exists() or not dest.is_dir():
+        return dest.exists()
+    return any(p.name.startswith(".") is False for p in dest.iterdir())
+
+
+def apply_import_plans(
+    instance_root: Path,
+    plans: list[ImportPlan],
+    *,
+    force: bool = False,
+) -> list[Path]:
+    """Preflight every destination, then apply. Roll back bundles this run created."""
+    instance_root = Path(instance_root).expanduser().resolve()
+    if (instance_root / "projects").is_symlink():
+        raise BundleError("refusing to import: projects/ is a symlink")
+    occupied = [
+        plan.slug
+        for plan in plans
+        if _bundle_occupied(bundle_dir(instance_root, plan.slug)) and not force
+    ]
+    if occupied:
+        raise BundleError(
+            "refusing to overwrite existing bundle(s) "
+            + ", ".join(occupied)
+            + " (pass --force)"
+        )
+    for plan in plans:
+        dest = bundle_dir(instance_root, plan.slug)
+        if dest.is_symlink():
+            raise BundleError(f"refusing to import over symlink {dest}")
+    created: list[Path] = []
+    written: list[Path] = []
+    try:
+        for plan in plans:
+            dest = bundle_dir(instance_root, plan.slug)
+            existed = _bundle_occupied(dest)
+            path = apply_import_plan(instance_root, plan, force=force)
+            written.append(path)
+            if not existed:
+                created.append(path)
+        return written
+    except BaseException:
+        for path in created:
+            if path.exists() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+        raise
+
+
 def import_bundle(
     instance_root: Path,
     source: Path,
@@ -1094,14 +1238,13 @@ def import_bundle(
     plans = plan_imports(source, slug=slug, extra=extra, instance_root=instance_root)
     if not plans:
         raise BundleError(f"no project bundles detected in {source}")
-    return apply_import_plan(instance_root, plans[0], force=force)
+    return apply_import_plans(instance_root, plans, force=force)[0]
 
 
 def link_projects(root: Path, source_slug: str, into_slug: str) -> Manifest:
     """Read-only attach of ``source_slug`` onto ``into_slug``."""
     root = Path(root).expanduser().resolve()
-    denied = deny_projects(root)
-    if source_slug in denied or into_slug in denied:
+    if is_denied_slug(root, source_slug) or is_denied_slug(root, into_slug):
         raise BundleError("refusing to link a denied project")
     slugs = list_project_slugs(root, include_denied=True)
     if source_slug not in slugs:
@@ -1118,6 +1261,8 @@ def link_projects(root: Path, source_slug: str, into_slug: str) -> Manifest:
 
 
 def knowledge_index(root: Path, slug: str) -> list[dict[str, str]]:
+    if not bundle_is_safe(root, slug):
+        return []
     folder = bundle_dir(root, slug) / "knowledge"
     if not folder.is_dir() or folder.is_symlink():
         return []
@@ -1137,11 +1282,11 @@ def filter_index_line(line: str, denied: set[str]) -> bool:
     """
     if not denied:
         return True
-    lowered = line.lower()
-    normalized = lowered.replace("\\", "/")
+    folded = line.casefold()
+    normalized = folded.replace("\\", "/")
     for slug in denied:
-        s = slug.lower()
-        if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(s)}(?![A-Za-z0-9_-])", lowered):
+        s = slug.casefold()
+        if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(s)}(?![A-Za-z0-9_-])", folded):
             return False
         if f"projects/{s}" in normalized:
             return False

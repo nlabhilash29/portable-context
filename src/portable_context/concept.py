@@ -161,15 +161,31 @@ def is_inside(path: Path, root: Path) -> bool:
 
 def load_concepts(root: Path) -> list[Concept]:
     root = Path(root).expanduser().resolve()
-    from portable_context.bundle import deny_projects, is_path_ignored, project_slug_for
+    from portable_context.bundle import (
+        bundle_is_safe,
+        has_symlink_ancestor,
+        is_denied_slug,
+        is_path_ignored,
+        project_slug_for,
+    )
 
-    denied = deny_projects(root)
     concepts: list[Concept] = []
     for path in iter_markdown_files(root):
         rel = path.relative_to(root)
         if rel.name in SKIP_NAMES:
             continue
         if rel.parts and rel.parts[0] in GENERATED_DIR_NAMES:
+            continue
+        if path.is_symlink() or has_symlink_ancestor(root, path):
+            try:
+                resolved = path.resolve()
+            except OSError:
+                continue
+            if not is_inside(resolved, root):
+                print(
+                    f"warning: skipping concept outside instance: {path} -> {resolved}",
+                    file=sys.stderr,
+                )
             continue
         resolved = path.resolve()
         if not is_inside(resolved, root):
@@ -181,7 +197,9 @@ def load_concepts(root: Path) -> list[Concept]:
         if is_path_ignored(root, resolved):
             continue
         slug = project_slug_for(root, resolved)
-        if slug and slug in denied:
+        if slug and is_denied_slug(root, slug):
+            continue
+        if slug and not bundle_is_safe(root, slug):
             continue
         concept = parse_concept(path, strict=True)
         if concept:

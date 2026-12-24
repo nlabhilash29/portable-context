@@ -424,11 +424,12 @@ def test_hook_enqueue_without_instance_exits_silently(
     assert not list(tmp_path.rglob("*.jsonl"))
 
 
-def test_install_help_has_project_flag() -> None:
+def test_install_help_has_no_project_flag() -> None:
     result = CliRunner().invoke(main, ["install", "--help"])
     assert result.exit_code == 0
-    assert "--project" in result.output
-    assert "--dest" in result.output
+    assert "--project" not in result.output
+    assert "--dest" not in result.output
+    assert "user-scope" in result.output.lower() or "rulesync" in result.output.lower()
 
 
 def test_identical_backups_are_pruned(

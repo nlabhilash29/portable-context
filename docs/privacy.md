@@ -41,8 +41,8 @@ rephrase beats a missed secret.
 
 Replacements use `[REDACTED:<rule>]` (for example `[REDACTED:email]`).
 
-`pctx install` without `--project` is **global/user-scope only**. Named bundle
-exports (`pctx pull atlas`, `pctx install --project`, `pctx import`, native
+`pctx install` is **global/user-scope only**. Named bundle
+exports (`pctx pull atlas`, `pctx import`, native
 `--harness` renders) run the same scanner and **refuse** on findings. MCP
 (stdio and HTTP) scans every response and fails closed. `privacy.deny_projects`
 hides slugs from pull, MCP, and the CORE index. Instance and bundle
@@ -50,7 +50,8 @@ hides slugs from pull, MCP, and the CORE index. Instance and bundle
 rendering only** (`load_concepts`, MCP reads, `pctx pull`, dest export).
 `scan_tree` / `pctx scan` **never** skip ignored paths — ignore is not a
 public-gate bypass. `privacy: instance_only` on a bundle manifest refuses dest
-AGENTS.md / upload files, and attached instance_only (or denied or ignored)
+AGENTS.md / upload files (imported bundles default to this; opt in by setting
+`privacy: public_ok` in `projects/<slug>/manifest.yaml`), and attached instance_only (or denied or ignored)
 bundles are omitted from every dest/upload export (an omission note that names
 no content is OK). Local stdio MCP may read instance_only bundles, including
 attached ones. HTTP MCP refuses instance_only content unless

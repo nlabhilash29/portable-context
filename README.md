@@ -64,7 +64,7 @@ This public repo is a GitHub **template** with **zero personal data**
 
 ```bash
 pipx install .
-# or: pip install "portable-context @ git+https://github.com/nlabhilash29/portable-context@v0.1.0"
+# or: pip install "portable-context @ git+https://github.com/nlabhilash29/portable-context@main"
 ```
 
 3. Create **your** private instance (separate repo):
@@ -74,6 +74,8 @@ pctx init --github --repo YOU/my-context
 # edit ~/.portable-context/profile/working-style.md
 pctx compile && pctx install --harness cursor --dry-run
 pctx import --from ~/notes --dry-run    # any folder layout; scanner prints first
+# Imported bundles default to privacy: instance_only (not exported).
+# To pull into a dest repo, set privacy: public_ok in projects/<slug>/manifest.yaml
 ```
 
 If GitHub still shows **Fork** instead of **Use this template**, enable
@@ -92,7 +94,7 @@ is attached; otherwise `pctx inbox import session.txt --project atlas`.
 pctx pull atlas --path examples/jordan-vale --harness claude-project --dest ./out
 # Paste out/claude-project/atlas/instructions.md into the Claude Project.
 # Upload out/claude-project/atlas/files/
-pip install "portable-context[mcp] @ git+https://github.com/nlabhilash29/portable-context@v0.1.0"
+pip install "portable-context[mcp] @ git+https://github.com/nlabhilash29/portable-context@main"
 # After you deploy YOUR MCP (Render button below): Connectors → Add custom
 # connector → https://YOUR-HOST/mcp → API key header, scheme Bearer.
 # Plan limits: Free = 1 custom connector. HTTPS :443 only.
@@ -145,7 +147,7 @@ pctx pull atlas --path examples/jordan-vale --dest .
 pctx mcp --path examples/jordan-vale   # stdio MCP; see docs/mcp.md
 ```
 
-`pctx install` (no `--project`) stays **user-global Core only**. Node
+`pctx install` stays **user-global Core only**. Node
 `^22.22.2` + [rulesync](https://github.com/dyoshikawa/rulesync) `@53` for a
 live global install; `--dry-run` lists files without it.
 
@@ -194,6 +196,8 @@ pctx pull atlas --harness chatgpt-project --dest ./out
 pctx pull atlas --harness grok --dest ./out
 pctx pull atlas --harness grok-bot --dest ./out
 pctx import --from ~/personal-os/projects/atlas --slug atlas
+# default privacy: instance_only. To export: set privacy: public_ok in
+# projects/<slug>/manifest.yaml
 pctx link atlas --into onboarding
 pctx inbox propose --project atlas --type project --id project.atlas --title Atlas
 pctx inbox import session.txt --project atlas
@@ -219,8 +223,8 @@ See [docs/design/project-bundles.md](docs/design/project-bundles.md).
 | --- | --- | --- |
 | `pctx init` | no | Copy `templates/instance`. `--github` creates a private repo via `gh` |
 | `pctx pull` | no | No args: clone/fetch + global install. With slugs: write those bundles into `--dest`. `--harness` selects cursor / claude-code / claude-project / chatgpt-project / grok / grok-bot |
-| `pctx compile` | no | `CORE.md` + ChatGPT paste + `.rulesync/`. `--project` adds bundle uploads |
-| `pctx install` | no | rulesync user-scope Core. `--project` writes dest AGENTS.md / CLAUDE.md |
+| `pctx compile` | no | `CORE.md` + ChatGPT paste + `.rulesync/` |
+| `pctx install` | no | rulesync user-scope Core. Named bundles: `pctx pull <slug> --dest` |
 | `pctx import` | no | Any folder layout → bundles (`README`/`CLAUDE`/`AGENTS`/`context.md`). `--map`, `--dry-run` |
 | `pctx link` | no | Read-only attach of project A onto project B |
 | `pctx scan` | no | Regex + entropy + denylist |

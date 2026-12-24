@@ -142,8 +142,6 @@ def test_cli_pull_slugs(jordan: Path, tmp_path: Path) -> None:
 
 
 def test_compile_and_inbox_project_flag(jordan: Path) -> None:
-    written = compile_instance(jordan, project="atlas")
-    assert any("chatgpt-atlas.txt" in k or k.endswith("chatgpt-atlas.txt") for k in written)
     result = CliRunner().invoke(
         main,
         [
@@ -169,10 +167,14 @@ def test_compile_and_inbox_project_flag(jordan: Path) -> None:
     assert "project: atlas" in items[0].read_text(encoding="utf-8")
 
 
-def test_global_install_help_still_core_and_project_flag() -> None:
+def test_global_install_help_has_no_project_flag() -> None:
     result = CliRunner().invoke(main, ["install", "--help"])
-    assert "--project" in result.output
-    assert "--dest" in result.output
+    assert result.exit_code == 0
+    assert "--project" not in result.output
+    assert "--dest" not in result.output
+    compile_help = CliRunner().invoke(main, ["compile", "--help"])
+    assert compile_help.exit_code == 0
+    assert "--project" not in compile_help.output
 
 
 def test_link_attach_readonly(jordan: Path) -> None:
@@ -196,7 +198,7 @@ def test_core_only_session_cannot_search_atlas(jordan: Path) -> None:
 
 def test_instance_only_refuses_dest_export(jordan: Path, tmp_path: Path) -> None:
     _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
-    with pytest.raises(BundleError, match="instance_only"):
+    with pytest.raises(BundleError, match="privacy: public_ok"):
         pull_projects(jordan, ["private-lab"], tmp_path / "out")
 
 

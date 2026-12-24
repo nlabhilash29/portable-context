@@ -69,12 +69,12 @@ def import_conversation(
     source = Path(source).expanduser().resolve()
     if not source.is_file():
         raise ValueError(f"import source is not a file: {source}")
-    from portable_context.bundle import deny_projects
+    from portable_context.bundle import is_denied_slug
 
     slug = (project or "").strip()
     if not slug:
         raise ValueError("project is required")
-    if slug in deny_projects(instance_root):
+    if is_denied_slug(instance_root, slug):
         raise ValueError(f"project {slug!r} is denied (privacy.deny_projects)")
     body = source.read_text(encoding="utf-8")
     heading = ""

@@ -8,13 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from portable_context.bundle import (
-    deny_projects,
+    is_denied_slug,
     is_path_ignored,
     knowledge_index,
     list_project_slugs,
     load_manifest,
     project_slug_for,
     render_bundle_markdown,
+    safe_read_bundle_file,
     visible_attach,
 )
 
@@ -73,7 +74,6 @@ def _allowed_slugs(
     http: bool = False,
 ) -> set[str] | None:
     """None means shared-core only. A set means those bundle slugs plus core."""
-    denied = deny_projects(root)
     if allow_cross_project:
         slugs = set(list_project_slugs(root))
         if http and not _http_serves_instance_only():
@@ -81,7 +81,7 @@ def _allowed_slugs(
         return slugs
     if not project:
         return None
-    if project in denied:
+    if is_denied_slug(root, project):
         raise PermissionError(f"project {project!r} is denied")
     if project not in list_project_slugs(root, include_denied=True):
         raise FileNotFoundError(f"unknown project {project!r}")
@@ -91,9 +91,7 @@ def _allowed_slugs(
             f"{INSTANCE_ONLY_HTTP_ENV} is set"
         )
     allowed = {project}
-    for extra in load_manifest(root, project).attach:
-        if extra in denied:
-            continue
+    for extra in visible_attach(root, list(load_manifest(root, project).attach)):
         if _refuse_instance_only(http, load_manifest(root, extra).privacy):
             continue
         allowed.add(extra)
@@ -136,7 +134,7 @@ def get_project_context(
     root = Path(instance_root).expanduser().resolve()
     if _core_stale(root):
         compile_instance(root)
-    if project in deny_projects(root):
+    if is_denied_slug(root, project):
         raise PermissionError(f"project {project!r} is denied")
     if project not in list_project_slugs(root, include_denied=True):
         raise FileNotFoundError(f"unknown project {project!r}")
@@ -147,14 +145,10 @@ def get_project_context(
             f"{INSTANCE_ONLY_HTTP_ENV} is set"
         )
     context_path = root / "projects" / project / "context.md"
-    if (
-        context_path.is_file()
-        and not context_path.is_symlink()
-        and not is_path_ignored(root, context_path)
-    ):
-        body = context_path.read_text(encoding="utf-8")
-    else:
+    if is_path_ignored(root, context_path):
         body = ""
+    else:
+        body = safe_read_bundle_file(root, project, "context.md") or ""
     data = manifest.to_dict()
     attach = visible_attach(root, list(manifest.attach))
     if http and not _http_serves_instance_only():
@@ -335,7 +329,7 @@ def propose_update(
 ) -> Path:
     """Write a schema-valid inbox proposal. Secrets/PII are redacted at write. Never applies."""
     root = Path(instance_root).expanduser().resolve()
-    if project and project in deny_projects(root):
+    if project and is_denied_slug(root, project):
         raise PermissionError(f"project {project!r} is denied")
     meta = {
         "action": "add",

@@ -31,18 +31,18 @@ Cursor has **no on-disk user-rules file** (Customize → Rules is in-app). Globa
 `cursor` therefore installs skills (`~/.agents/skills/`, `~/.cursor/skills/`)
 and hooks. Always-on Core for the TUI is `grokbuild` → `~/.grok/AGENTS.md`.
 
-Global `pctx install` (no `--project`) is still user-scope Core only. Named
-bundles go into a **target repo**:
+Global `pctx install` is still user-scope Core only. Named bundles go into a
+**target repo** with `pctx pull`:
 
 ```bash
 pctx pull atlas --dest /path/to/repo --harness cursor --harness claude-code
-pctx install --project atlas --dest /path/to/repo
 ```
 
 That writes `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/portable-context.md`, plus
 uploadable `render/chatgpt-atlas.txt` and `render/claude-project-atlas.md`.
-`pctx compile --project atlas` writes the upload files under the instance
-`render/` directory. Global install does not inline project context.
+Imported bundles default to `privacy: instance_only` and are refused on dest
+export until you set `privacy: public_ok` in `projects/<slug>/manifest.yaml`.
+Global install does not inline project context.
 
 Native **project** surfaces (not rulesync — rulesync has no Claude / ChatGPT /
 Grok Project writer) via `pctx pull <slug> --harness X`. All output is

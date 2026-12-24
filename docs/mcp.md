@@ -17,15 +17,15 @@ blueprint without the captain's word.
 Not published on PyPI. Install the CLI (and the MCP extra) from git:
 
 ```bash
-pip install "portable-context[mcp] @ git+https://github.com/nlabhilash29/portable-context@v0.1.0"
+pip install "portable-context[mcp] @ git+https://github.com/nlabhilash29/portable-context@main"
 pctx mcp --path ~/.portable-context
 # or: PCTX_PATH=~/.portable-context pctx mcp
 # HTTP (requires PCTX_MCP_TOKEN): pctx mcp --http --port 8000
 ```
 
-The `v0.1.0` tag is created at merge; until then use a commit SHA or the
-placeholder `<ref>` the same way instance CI does. Without the extra, the
-command names that git install line.
+Until a version tag exists, install from `main` (or a commit SHA). Instance CI
+uses the same git URL with a substituted ref. Without the extra, the command
+names that git install line.
 
 ## Tools
 

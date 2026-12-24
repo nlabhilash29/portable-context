@@ -30,34 +30,9 @@ def install(
     dry_run: bool = False,
     home: Path | None = None,
     with_hooks: bool = True,
-    project: str | None = None,
-    dest: Path | None = None,
 ) -> list[Path]:
     home = (Path(home).expanduser() if home else Path.home()).resolve()
     instance_root = Path(instance_root).expanduser().resolve()
-    if project:
-        from portable_context.bundle import pull_projects
-
-        target = (Path(dest).expanduser().resolve() if dest else Path.cwd())
-        if dry_run:
-            compile_instance(instance_root)
-            names = [
-                target / "AGENTS.md",
-                target / "CLAUDE.md",
-                target / ".cursor" / "rules" / "portable-context.md",
-                target / "render" / f"chatgpt-{project}.txt",
-                target / "render" / f"claude-project-{project}.md",
-            ]
-            if "claude-project" in harnesses:
-                names.append(target / "claude-project" / project / "instructions.md")
-            if "chatgpt-project" in harnesses:
-                names.append(target / "chatgpt-project" / project / "instructions.txt")
-            if "grok" in harnesses:
-                names.append(target / "grok-project" / project / "instructions.md")
-            if "grok-bot" in harnesses:
-                names.append(target / "skills" / project / "SKILL.md")
-            return names
-        return pull_projects(instance_root, [project], target, harnesses=harnesses)
     compile_instance(instance_root)
 
     for h in harnesses:

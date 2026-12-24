@@ -11,10 +11,8 @@ import yaml
 from portable_context import __version__
 from portable_context.bundle import (
     BundleError,
-    PULL_HARNESSES,
-    apply_import_plan,
+    apply_import_plans,
     format_import_plans,
-    import_bundle,
     link_projects,
     parse_import_map,
     plan_imports,
@@ -154,12 +152,11 @@ def pull(
 
 @main.command()
 @click.option("--path", "instance_path", type=click.Path(), default=None)
-@click.option("--project", "project", default=None, help="Also render this bundle's upload files.")
-def compile(instance_path: str | None, project: str | None) -> None:
+def compile(instance_path: str | None) -> None:
     """Generate CORE.md, ChatGPT paste slice, and .rulesync/ staging. No LLM."""
     root = _instance_path(Path(instance_path) if instance_path else None)
     try:
-        written = compile_instance(root, project=project)
+        written = compile_instance(root)
     except (BundleError, ConceptParseError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"compiled {root}")
@@ -175,32 +172,21 @@ def compile(instance_path: str | None, project: str | None) -> None:
 @click.option("--dry-run", is_flag=True, help="List files that would be written.")
 @click.option("--home", type=click.Path(), help="Override home directory (default: ~).")
 @click.option("--no-hooks", is_flag=True, help="Skip optional hook fragments.")
-@click.option("--project", "project", default=None, help="Write this bundle into --dest (not user-global).")
-@click.option("--dest", type=click.Path(), default=None, help="Target repo for --project (default: cwd).")
 def install_cmd(
     instance_path: str | None,
     harnesses: tuple[str, ...],
     dry_run: bool,
     home: str | None,
     no_hooks: bool,
-    project: str | None,
-    dest: str | None,
 ) -> None:
     """Stage .rulesync/ from CORE.md and run rulesync generate (user-scope). No LLM."""
     root = _instance_path(Path(instance_path) if instance_path else None)
     names = list(harnesses) or ["cursor"]
-    if not project:
-        for h in names:
-            if h not in SUPPORTED_HARNESSES:
-                raise click.ClickException(
-                    f"unsupported harness {h!r}; MVP supports {', '.join(SUPPORTED_HARNESSES)}"
-                )
-    else:
-        for h in names:
-            if h not in PULL_HARNESSES:
-                raise click.ClickException(
-                    f"unsupported pull harness {h!r}; supported: {', '.join(PULL_HARNESSES)}"
-                )
+    for h in names:
+        if h not in SUPPORTED_HARNESSES:
+            raise click.ClickException(
+                f"unsupported harness {h!r}; MVP supports {', '.join(SUPPORTED_HARNESSES)}"
+            )
     try:
         written = install(
             root,
@@ -208,8 +194,6 @@ def install_cmd(
             dry_run=dry_run,
             home=(Path(home).expanduser() if home else Path.home()).resolve(),
             with_hooks=not no_hooks,
-            project=project,
-            dest=Path(dest) if dest else None,
         )
     except (BundleError, ConceptParseError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
@@ -274,12 +258,7 @@ def import_cmd(
         if dry_run:
             click.echo("dry-run: no files written")
             return
-        if slug and not maps:
-            dest = import_bundle(root, src, slug, force=force)
-            click.echo(str(dest))
-            return
-        for plan in plans:
-            dest = apply_import_plan(root, plan, force=force)
+        for dest in apply_import_plans(root, plans, force=force):
             click.echo(str(dest))
     except (BundleError, ConceptParseError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc

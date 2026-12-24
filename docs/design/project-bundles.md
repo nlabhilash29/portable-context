@@ -155,8 +155,8 @@ Instance-level `decisions/` remains for cross-cutting calls. `world/` and
 | --- | --- | --- |
 | `pctx pull` (no args) | clone/fetch instance + global install | keep as **instance sync** |
 | `pctx pull atlas [onboarding]` | n/a | compile thin core + named bundles; write into `--dest` (default: cwd) |
-| `pctx compile --project atlas` | whole instance → CORE | CORE + `render/projects/atlas.*` |
-| `pctx install --project atlas --dest .` | user-global only | project files in the target repo; global install still Core-only |
+| `pctx compile` | whole instance → CORE | CORE + ChatGPT paste + `.rulesync/` |
+| `pctx install` | user-global only | rulesync Core; named bundles use `pctx pull <slug> --dest` |
 | `pctx inbox propose --project atlas` | untagged | `project: atlas` in frontmatter; apply writes that bundle |
 | `pctx link atlas --into onboarding` | n/a | add Atlas to Onboarding `manifest.attach` (read, not merge) |
 | `pctx import --from DIR` | n/a | scan, then copy into a new bundle |
@@ -260,11 +260,9 @@ global `pctx install` until slice 3.
 1. **Bundle layout + import.** `manifest.yaml`, `knowledge/`, `.pctxignore`,
    `deny_projects`. `pctx import --from` for a `context.md` + `knowledge_base/`
    tree. Scan before write. Fixture: synthetic Atlas import. No install change.
-2. **`pctx pull <slug…>` + `--project` on compile/inbox.** Positional slugs
-   vs no-arg instance sync. Propose/apply honor `project:`. Update
-   `test_install_help_has_no_project_flag` when `--project` is added to
-   install (slice 3).
-3. **Target-repo render + install --project.** Write dest `AGENTS.md` /
+2. **`pctx pull <slug…>` + `--project` on inbox.** Positional slugs
+   vs no-arg instance sync. Propose/apply honor `project:`.
+3. **Target-repo render via `pctx pull <slug> --dest`.** Write dest `AGENTS.md` /
    `CLAUDE.md` / `.cursor/rules` and `render/chatgpt-<slug>.txt` +
    `render/claude-project-<slug>.md`. Global install remains Core-only.
 4. **MCP.** `list_projects`, `get_project_context`, `project` on search /
