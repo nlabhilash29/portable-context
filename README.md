@@ -75,7 +75,9 @@ pctx init --github --repo YOU/my-context
 pctx compile && pctx install --harness cursor --dry-run
 pctx import --from ~/notes --dry-run    # any folder layout; scanner prints first
 # Imported bundles default to privacy: instance_only (not exported).
-# To pull into a dest repo, set privacy: public_ok in projects/<slug>/manifest.yaml
+# Public dest export: set privacy: public_ok in projects/<slug>/manifest.yaml
+# Owner local export of your own private bundles (this run only):
+# pctx pull learning --allow-private --harness claude-project --dest ~/pctx-out/claude
 ```
 
 ## Five-minute harness quickstarts
@@ -135,6 +137,26 @@ pctx pull atlas --path examples/jordan-vale --harness grok-bot --dest ./out
 # (frontmatter name + description). Plugin hooks do not run.
 ```
 
+### Owner: private instance_only export
+
+Imported bundles stay `privacy: instance_only`. To load **your** private
+bundles into **your** harness uploads, opt in for that invocation only.
+`--dest` is required and must be a local directory **outside any git working
+tree** (including nested or bare repos under dest) and outside the instance
+repo. Unset `GIT_DIR`, `GIT_WORK_TREE`, and `GIT_COMMON_DIR` first. The
+scanner still fail-closes. Do not commit or share the dest. HTTP MCP is
+unchanged.
+
+```bash
+pctx pull learning --allow-private --harness claude-project --dest ~/pctx-out/claude
+# Paste ~/pctx-out/claude/claude-project/learning/instructions.md into the Claude Project.
+# Upload ~/pctx-out/claude/claude-project/learning/files/
+```
+
+`--allow-private` is not a config or env default. `privacy.deny_projects`
+slugs stay refused. Attached `instance_only` bundles are included only when
+named on the command line.
+
 ### Cursor / Claude Code (workdir)
 
 ```bash
@@ -192,8 +214,9 @@ pctx pull atlas --harness chatgpt-project --dest ./out
 pctx pull atlas --harness grok --dest ./out
 pctx pull atlas --harness grok-bot --dest ./out
 pctx import --from ~/personal-os/projects/atlas --slug atlas
-# default privacy: instance_only. To export: set privacy: public_ok in
+# default privacy: instance_only. Public dest export: set privacy: public_ok in
 # projects/<slug>/manifest.yaml
+# Owner local export: pctx pull learning --allow-private --harness claude-project --dest ~/pctx-out/claude
 pctx link atlas --into onboarding
 pctx inbox propose --project atlas --type project --id project.atlas --title Atlas
 pctx inbox import session.txt --project atlas
@@ -218,7 +241,7 @@ See [docs/design/project-bundles.md](docs/design/project-bundles.md).
 | Command | LLM? | What it does |
 | --- | --- | --- |
 | `pctx init` | no | Copy `templates/instance`. `--github` creates a private repo via `gh` |
-| `pctx pull` | no | No args: clone/fetch + global install. With slugs: write those bundles into `--dest`. `--harness` selects cursor / claude-code / claude-project / chatgpt-project / grok / grok-bot |
+| `pctx pull` | no | No args: clone/fetch + global install. With slugs: write those bundles into `--dest`. `--harness` selects cursor / claude-code / claude-project / chatgpt-project / grok / grok-bot. `--allow-private` (owner, per run) exports named `instance_only` bundles to a local `--dest` outside git |
 | `pctx compile` | no | `CORE.md` + ChatGPT paste + `.rulesync/` |
 | `pctx install` | no | rulesync user-scope Core. Named bundles: `pctx pull <slug> --dest` |
 | `pctx import` | no | Any folder layout → bundles (`README`/`CLAUDE`/`AGENTS`/`context.md`). `--map`, `--dry-run` |
