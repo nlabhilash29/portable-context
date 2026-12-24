@@ -590,16 +590,28 @@ def load_extra_patterns(root: Path | None) -> list[re.Pattern[str]]:
         raise ValueError(f"{path}: context.yaml must be a mapping")
     extra = (cfg.get("privacy") or {}).get("deny_patterns_extra")
     if extra is None:
-        return []
+        extra = []
     if not isinstance(extra, list):
         raise ValueError(f"{path}: privacy.deny_patterns_extra must be a list of regex strings")
+    from portable_context.config import ConfigError, validate_raw_config
+
+    try:
+        validate_raw_config(cfg, origin=str(path))
+    except ConfigError as exc:
+        raise ValueError(str(exc)) from exc
+    scan_extra = (cfg.get("scan") or {}).get("extra_patterns") if isinstance(cfg.get("scan"), dict) else None
+    if scan_extra is None:
+        scan_extra = []
+    if not isinstance(scan_extra, list):
+        raise ValueError(f"{path}: scan.extra_patterns must be a list of regex strings")
+    combined = list(extra) + list(scan_extra)
     patterns: list[re.Pattern[str]] = []
-    for i, pat in enumerate(extra):
+    for i, pat in enumerate(combined):
         try:
             patterns.append(re.compile(str(pat)))
         except re.error as exc:
             raise ValueError(
-                f"{path}: privacy.deny_patterns_extra[{i}] is not a valid regex "
+                f"{path}: extra scan pattern [{i}] is not a valid regex "
                 f"({pat!r}): {exc}. Single-quote YAML strings that contain backslashes "
                 r"(for example: deny_patterns_extra: ['\bleak\b'])."
             ) from exc

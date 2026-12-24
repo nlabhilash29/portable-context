@@ -50,7 +50,7 @@ pctx sync
 ```
 
 MCP `propose_update` and `pctx sources run` write `review: pending`. `pctx
-inbox apply --all`, `pctx inbox apply --approved`, and nightly `pctx sync`
+inbox apply --all`, `pctx inbox apply --approved`, and scheduled `pctx sync`
 merge **only** `review: approved`. Pending, rejected, and files with no
 `review` field stay in `inbox/`; `--all` prints how many it skipped.
 Applying one file by path still bypasses the gate (explicit human command).

@@ -28,7 +28,10 @@ jobs:
       - name: Install
         if: steps.inst.outputs.instance == 'true'
         run: pip install -e .
-      - name: Nightly inbox sync
+      - name: Check schedule matches config
+        if: steps.inst.outputs.instance == 'true'
+        run: pctx sync schedule --check --path .
+      - name: Scheduled inbox sync
         if: steps.inst.outputs.instance == 'true'
         run: pctx sync --path .
         # No-op on this public template (no instance context.yaml).

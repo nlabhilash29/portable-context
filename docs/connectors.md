@@ -154,5 +154,5 @@ tell it to call `propose_update` with a `project` tag (inbox only,
 `destructiveHint: false`, `review: pending`). When MCP is not available
 (ChatGPT / Grok Projects file uploads, a paste), use
 `pctx inbox import <file> --project <slug>` for a conversation summary. That
-path redacts and writes **only** `inbox/`. Nightly `pctx sync` applies
+path redacts and writes **only** `inbox/`. Scheduled `pctx sync` (daily by default) applies
 **approved** proposals only.

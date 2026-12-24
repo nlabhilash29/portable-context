@@ -90,6 +90,10 @@ def sources_lock(instance_root: Path) -> Iterator[None]:
 
 def auto_approve_enabled(instance_root: Path) -> bool:
     """Opt-in; off unless ``sync.auto_approve`` or sources.yaml says true."""
+    from portable_context.config import load_instance_config
+
+    if load_instance_config(instance_root).auto_approve is True:
+        return True
     cfg = load_context_yaml(instance_root)
     sync = cfg.get("sync") if isinstance(cfg.get("sync"), dict) else {}
     if sync.get("auto_approve") is True:
@@ -559,6 +563,9 @@ def run_sources(
     root = Path(instance_root).expanduser()
     refuse_symlinks(root)
     root = root.resolve()
+    from portable_context.config import load_instance_config
+
+    load_instance_config(root)
     entries = load_entries(root)
     written: list[Path] = []
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

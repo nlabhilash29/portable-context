@@ -60,9 +60,12 @@ def _bullets(body: str, limit: int = 6) -> list[str]:
 
 
 def compile_core(instance: Instance) -> str:
+    from portable_context.config import load_instance_config
+
+    inst_cfg = load_instance_config(instance.root)
     cfg = instance.config.get("compile") or {}
-    max_lines = int(cfg.get("core_max_lines") or CORE_MAX_LINES_DEFAULT)
-    max_bytes = int(cfg.get("core_max_bytes") or CORE_MAX_BYTES_DEFAULT)
+    max_lines = int(cfg.get("core_max_lines") or inst_cfg.core_max_lines or CORE_MAX_LINES_DEFAULT)
+    max_bytes = int(cfg.get("core_max_bytes") or inst_cfg.core_max_bytes or CORE_MAX_BYTES_DEFAULT)
 
     from portable_context.bundle import (
         filter_index_line,
@@ -286,7 +289,14 @@ def compile_instance(root: Path) -> dict[str, Path]:
     if errors:
         raise ValueError("schema validation failed:\n" + "\n".join(errors))
     core = core_markdown(root)
-    max_chars = int((instance.config.get("compile") or {}).get("chatgpt_max_chars") or CHATGPT_MAX_CHARS_DEFAULT)
+    from portable_context.config import load_instance_config
+
+    inst_cfg = load_instance_config(root)
+    max_chars = int(
+        (instance.config.get("compile") or {}).get("chatgpt_max_chars")
+        or inst_cfg.chatgpt_max_chars
+        or CHATGPT_MAX_CHARS_DEFAULT
+    )
     chatgpt = chatgpt_slice(core, max_chars=max_chars)
     rule_md = rulesync_rule_markdown(core)
     extra = load_extra_patterns(instance.root)

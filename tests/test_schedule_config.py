@@ -1,0 +1,288 @@
+"""Scheduled sync config: cadence knobs, fail-closed validation, workflow cron rewrite."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from portable_context.cli import main
+from portable_context.config import (
+    ConfigError,
+    apply_schedule_updates,
+    check_workflow_matches_config,
+    cron_to_utc,
+    load_instance_config,
+    parse_cadence,
+    prune_inbox,
+    rewrite_workflow_cron,
+)
+from portable_context.initcmd import init_instance
+from portable_context.sync import run_sync
+
+
+def _inst(tmp_path: Path) -> Path:
+    return init_instance(dest=tmp_path / "inst")
+
+
+def test_framework_schedule_check_is_noop() -> None:
+    runner = CliRunner()
+    result = runner.invoke(main, ["sync", "schedule", "--check", "--path", "."])
+    assert result.exit_code == 0, result.output
+    assert "skip" in result.output
+
+
+def test_byte_size_gib_defaults(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    cfg = load_instance_config(root)
+    assert cfg.import_max_total == 2 * 1024 * 1024 * 1024
+    assert cfg.import_max_member == 512 * 1024 * 1024
+
+
+def test_default_cadence_daily_matches_template_cron(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    cfg = load_instance_config(root)
+    assert cfg.sync_schedule.cadence == "daily"
+    assert cfg.sync_schedule.hour == 7
+    assert cfg.sync_schedule.minute == 17
+    assert cfg.sync_schedule.timezone == "UTC"
+    assert cfg.sync_schedule.github_cron_utc() == "17 7 * * *"
+    cron = check_workflow_matches_config(root)
+    assert cron == "17 7 * * *"
+
+
+def test_schedule_weekly_rewrites_only_cron_line(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    wf = root / ".github" / "workflows" / "pctx-sync.yml"
+    before = wf.read_text(encoding="utf-8")
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        ["sync", "schedule", "weekly", "--hour", "9", "--weekday", "fri", "--path", str(root)],
+    )
+    assert result.exit_code == 0, result.output
+    after = wf.read_text(encoding="utf-8")
+    before_lines = before.splitlines()
+    after_lines = after.splitlines()
+    assert len(before_lines) == len(after_lines)
+    changed = [i for i, (a, b) in enumerate(zip(before_lines, after_lines)) if a != b]
+    assert len(changed) == 1
+    assert "cron:" in after_lines[changed[0]]
+    assert "contents: write" in after
+    assert "permissions:" in after
+    data = yaml.safe_load((root / "context.yaml").read_text(encoding="utf-8"))
+    assert data["sync"]["cadence"] == "weekly"
+    assert data["sync"]["hour"] == 9
+    assert data["sync"]["weekday"] == "fri"
+    assert check_workflow_matches_config(root)
+
+
+def test_timezone_converts_to_utc_at_generation_time() -> None:
+    winter = datetime(2026, 1, 15, 12, 0, tzinfo=ZoneInfo("UTC"))
+    summer = datetime(2026, 7, 15, 12, 0, tzinfo=ZoneInfo("UTC"))
+    # 07:17 America/New_York → 12:17 UTC in January (EST), 11:17 UTC in July (EDT).
+    assert cron_to_utc("17 7 * * *", "America/New_York", at=winter) == "17 12 * * *"
+    assert cron_to_utc("17 7 * * *", "America/New_York", at=summer) == "17 11 * * *"
+
+
+def test_refuse_more_frequent_than_hourly() -> None:
+    with pytest.raises(ConfigError, match="hourly"):
+        parse_cadence("cron:* * * * *")
+    with pytest.raises(ConfigError, match="hourly"):
+        parse_cadence("cron:*/5 * * * *")
+    with pytest.raises(ConfigError, match="hourly"):
+        parse_cadence("cron:0,30 * * * *")
+    kind, expr = parse_cadence("cron:0 * * * *")
+    assert kind == "cron"
+    assert expr == "0 * * * *"
+
+
+def test_refuse_bad_cron_and_tz_and_range(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    runner = CliRunner()
+    bad_cron = runner.invoke(main, ["sync", "schedule", "cron:1 2 3", "--path", str(root)])
+    assert bad_cron.exit_code != 0
+    assert "5 fields" in bad_cron.output
+    bad_tz = runner.invoke(
+        main, ["sync", "schedule", "daily", "--timezone", "Not/A/Zone", "--path", str(root)]
+    )
+    assert bad_tz.exit_code != 0
+    assert "timezone" in bad_tz.output.lower()
+    bad_hour = runner.invoke(main, ["sync", "schedule", "--hour", "25", "--path", str(root)])
+    assert bad_hour.exit_code != 0
+
+
+def test_unknown_config_keys_fail_closed(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    cfg_path = root / "context.yaml"
+    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    data["sync"]["not_a_real_knob"] = True
+    cfg_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match="unknown sync key"):
+        load_instance_config(root)
+
+
+def test_scan_cannot_disable_detectors(jordan: Path, tmp_path: Path) -> None:
+    cfg_path = jordan / "context.yaml"
+    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    data["scan"] = {"enabled": False}
+    cfg_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match="disable or loosen"):
+        load_instance_config(jordan)
+    from portable_context.scan import load_extra_patterns
+
+    with pytest.raises(ValueError, match="disable or loosen"):
+        load_extra_patterns(jordan)
+    data["scan"] = {"strict": False}
+    cfg_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match="strict"):
+        load_instance_config(jordan)
+    data["scan"] = {"detectors": []}
+    cfg_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match="disable or loosen"):
+        load_instance_config(jordan)
+    data["scan"] = {"extra_patterns": [r"\bcustom-leak\b"]}
+    cfg_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    patterns = load_extra_patterns(jordan)
+    assert any(p.search("custom-leak") for p in patterns)
+
+
+def test_unexpected_workflow_structure_refused(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    wf = root / ".github" / "workflows" / "pctx-sync.yml"
+    wf.write_text("name: nope\non:\n  push:\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="unexpected workflow"):
+        apply_schedule_updates(root, cadence="daily")
+    wf.write_text(
+        'name: pctx-sync\non:\n  schedule:\n    - cron: "17 7 * * *"\n    - cron: "0 0 * * *"\n'
+        "  workflow_dispatch:\npermissions:\n  contents: write\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="exactly one"):
+        rewrite_workflow_cron(wf, "0 8 * * *")
+
+
+def test_dry_run_schedule_writes_nothing(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    before_cfg = (root / "context.yaml").read_text(encoding="utf-8")
+    before_wf = (root / ".github" / "workflows" / "pctx-sync.yml").read_text(encoding="utf-8")
+    runner = CliRunner()
+    result = runner.invoke(
+        main, ["sync", "schedule", "monthly", "--dry-run", "--path", str(root)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "dry-run" in result.output
+    assert (root / "context.yaml").read_text(encoding="utf-8") == before_cfg
+    assert (root / ".github" / "workflows" / "pctx-sync.yml").read_text(encoding="utf-8") == before_wf
+
+
+def test_check_detects_drift(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    wf = root / ".github" / "workflows" / "pctx-sync.yml"
+    text = wf.read_text(encoding="utf-8").replace("17 7 * * *", "0 0 * * *")
+    wf.write_text(text, encoding="utf-8")
+    runner = CliRunner()
+    result = runner.invoke(main, ["sync", "schedule", "--check", "--path", str(root)])
+    assert result.exit_code != 0
+    assert "does not match" in result.output
+
+
+def test_sources_schedule_prints_examples(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    runner = CliRunner()
+    result = runner.invoke(
+        main, ["sources", "schedule", "weekly", "--weekday", "sun", "--path", str(root)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "crontab" in result.output.lower() or "pctx sources run" in result.output
+    assert "launchd" in result.output.lower() or "StartCalendarInterval" in result.output
+    data = yaml.safe_load((root / "context.yaml").read_text(encoding="utf-8"))
+    assert data["sources"]["cadence"] == "weekly"
+    assert data["sources"]["weekday"] == "sun"
+
+
+def test_harnesses_list_or_mapping(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    cfg_path = root / "context.yaml"
+    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    data["harnesses"] = ["cursor"]
+    cfg_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert load_instance_config(root).harnesses == ["cursor"]
+    data["harnesses"] = {"not-a-harness": {"enabled": True}}
+    cfg_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match="unknown harness"):
+        load_instance_config(root)
+
+
+def test_import_caps_from_config(tmp_path: Path, jordan: Path) -> None:
+    from portable_context.exportzip import import_export_zip, ExportError
+    from tests.test_exportzip import chatgpt_export_json, _zip
+
+    cfg_path = jordan / "context.yaml"
+    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    data.setdefault("import", {})["max_total_bytes"] = 32
+    data["import"]["max_member_bytes"] = 32
+    cfg_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    zpath = _zip(tmp_path / "c.zip", {"conversations.json": chatgpt_export_json()})
+    with pytest.raises(ExportError, match="exceeds"):
+        import_export_zip(jordan, zpath)
+
+
+def test_inbox_retention_prunes_applied_and_rejected_not_pending(jordan: Path) -> None:
+    applied = jordan / "inbox" / "applied"
+    applied.mkdir(parents=True, exist_ok=True)
+    old = applied / "2020-01-01T0100-manual.md"
+    old.write_text("---\ntype: lesson\nid: lesson.old\ntitle: Old\nreview: approved\n---\n.\n", encoding="utf-8")
+    rejected = jordan / "inbox" / "2020-01-02T0100-manual.md"
+    rejected.write_text(
+        "---\ntype: lesson\nid: lesson.rej\ntitle: Rej\nreview: rejected\n---\n.\n",
+        encoding="utf-8",
+    )
+    pending = jordan / "inbox" / "2020-01-03T0100-manual.md"
+    pending.write_text(
+        "---\ntype: lesson\nid: lesson.pend\ntitle: Pend\nreview: pending\n---\n.\n",
+        encoding="utf-8",
+    )
+    removed = prune_inbox(jordan, retention_days=30)
+    names = {p.name for p in removed}
+    assert old.name in names
+    assert rejected.name in names
+    assert pending.name not in names
+    assert pending.is_file()
+    assert not old.exists()
+    assert not rejected.exists()
+
+
+def test_retention_runs_during_sync(jordan: Path) -> None:
+    cfg_path = jordan / "context.yaml"
+    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    data.setdefault("inbox", {})["retention_days"] = 1
+    cfg_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    applied = jordan / "inbox" / "applied"
+    applied.mkdir(parents=True, exist_ok=True)
+    old = applied / "2020-01-01T0100-manual.md"
+    old.write_text("---\ntype: lesson\nid: lesson.gone\ntitle: Gone\nreview: approved\n---\n.\n", encoding="utf-8")
+    result = run_sync(jordan, commit=False)
+    assert not old.exists()
+    assert "pruned" in (result.message or "")
+
+
+def test_tests_yml_runs_schedule_check() -> None:
+    text = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
+    assert "pctx sync schedule --check" in text
+    tmpl = Path("templates/instance/.github/workflows/pctx-sync.yml").read_text(encoding="utf-8")
+    assert "pctx sync schedule --check" in tmpl
+
+
+def test_readme_customize_and_fixed_list() -> None:
+    readme = Path("README.md").read_text(encoding="utf-8")
+    assert "## Customize" in readme
+    assert "sync.cadence" in readme
+    assert "Deliberately fixed" in readme
+    assert "No ChatGPT connector" in readme
+    assert "contents: write" in readme
+    assert "scheduled sync" in readme.lower() or "Scheduled sync" in readme

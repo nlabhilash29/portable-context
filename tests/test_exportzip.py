@@ -252,6 +252,47 @@ def test_symlink_directory_entry_refused_cleanly(jordan: Path, tmp_path: Path) -
     assert {p.name for p in (jordan / "projects").iterdir() if p.is_dir()} == before
 
 
+def _lying_size_zip(path: Path, files: dict[str, str]) -> Path:
+    """Valid zip, then falsify CRC + uncompressed size so extract hits Bad CRC-32."""
+    _zip(path, files)
+    raw = bytearray(path.read_bytes())
+    local = raw.find(b"PK\x03\x04")
+    assert local >= 0
+    raw[local + 14] ^= 0xFF
+    raw[local + 22 : local + 26] = (1).to_bytes(4, "little")
+    central = raw.find(b"PK\x01\x02")
+    assert central >= 0
+    raw[central + 16] ^= 0xFF
+    raw[central + 24 : central + 28] = (1).to_bytes(4, "little")
+    path.write_bytes(raw)
+    return path
+
+
+def test_lying_member_size_is_clean_export_error(jordan: Path, tmp_path: Path) -> None:
+    zpath = _lying_size_zip(
+        tmp_path / "lying.zip", {"conversations.json": chatgpt_export_json()}
+    )
+    before = {p.name for p in (jordan / "projects").iterdir() if p.is_dir()}
+    dest = tmp_path / "extracted-lying"
+    dest.mkdir()
+    with pytest.raises(ExportError, match="corrupt|truncated|CRC") as excinfo:
+        extract_zip(zpath, dest)
+    assert "BadZipFile" not in type(excinfo.value).__name__
+    leftover = list(dest.iterdir()) if dest.exists() else []
+    assert leftover == []
+    with pytest.raises(ExportError):
+        import_export_zip(jordan, zpath)
+    assert {p.name for p in (jordan / "projects").iterdir() if p.is_dir()} == before
+    runner = CliRunner()
+    result = runner.invoke(main, ["import", "--from", str(zpath), "--path", str(jordan)])
+    assert result.exit_code != 0
+    combined = result.output + (result.stderr or "")
+    assert "Traceback" not in combined
+    assert "Error:" in combined or "corrupt" in combined.lower() or "truncat" in combined.lower()
+    assert "BadZipFile" not in combined
+    assert {p.name for p in (jordan / "projects").iterdir() if p.is_dir()} == before
+
+
 def test_uncompressed_size_cap_declared_and_cli(jordan: Path, tmp_path: Path) -> None:
     body = chatgpt_export_json()
     assert len(body.encode("utf-8")) > 64

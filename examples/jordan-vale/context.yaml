@@ -10,6 +10,11 @@ compile:
   core_max_bytes: 24000
   core_max_lines: 180
   chatgpt_max_chars: 4900
+  chatgpt_project_max_chars: 8000
+  context_max_bytes: 24000
+  knowledge_max_bytes: 48000
+  export_max_bytes: 65536
+  agents_max_bytes: 32768
 providers:
   default: openai_compatible
   openai_compatible:
@@ -19,6 +24,29 @@ providers:
     model: claude-sonnet-4-6
   openai:
     model: gpt-6-luna
+sync:
+  auto_approve: false
+  cadence: daily
+  hour: 7
+  minute: 17
+  weekday: mon
+  monthday: 1
+  timezone: UTC
+  dedupe_min_chars: 40
+sources:
+  cadence: daily
+  hour: 7
+  minute: 20
+  weekday: mon
+  monthday: 1
+  timezone: UTC
+import:
+  max_total_bytes: 2GiB
+  max_member_bytes: 512MiB
+inbox:
+  retention_days: null
+scan:
+  extra_patterns: []
 harnesses:
   claude-code: { enabled: true, scope: user }
   cursor: { enabled: true, scope: user }

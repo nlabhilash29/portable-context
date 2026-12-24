@@ -385,11 +385,72 @@ def test_init_substitutes_sync_workflow_ref(tmp_path: Path) -> None:
     assert "contents: write" in wf
     ignore = (dest / ".gitignore").read_text(encoding="utf-8")
     assert "sources.yaml" in ignore
+    assert "sources.yaml.lock" in ignore
 
 
 def test_jordan_gitignore_sources_yaml() -> None:
     ignore = Path("examples/jordan-vale/.gitignore").read_text(encoding="utf-8")
     assert "sources.yaml" in ignore
+    assert "sources.yaml.lock" in ignore
+
+
+def test_sync_and_inbox_apply_skip_denied_and_hidden_slugs(jordan: Path) -> None:
+    from portable_context.inbox import BlockedProjectError, apply_proposal
+    from tests.test_project_bundles import _write_project
+
+    _write_project(jordan, "secret-a", privacy="instance_only", body="SecretA stays vaulted.")
+    _write_project(jordan, "ghost", privacy="public_ok", body="GhostMarker ignored.")
+    cfg = yaml.safe_load((jordan / "context.yaml").read_text(encoding="utf-8"))
+    cfg.setdefault("privacy", {})["deny_projects"] = ["secret-a"]
+    (jordan / "context.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    (jordan / ".pctxignore").write_text("projects/ghost\n", encoding="utf-8")
+
+    denied = _approved(
+        jordan,
+        ident="lesson.denied-secret",
+        title="Denied secret",
+        body="We decided secret-a stays out of scheduled sync.",
+        project="secret-a",
+    )
+    hidden = _approved(
+        jordan,
+        ident="lesson.hidden-ghost",
+        title="Hidden ghost",
+        body="We decided ghost stays behind pctxignore.",
+        project="ghost",
+    )
+    ok = _approved(
+        jordan,
+        ident="lesson.visible-atlas",
+        title="Visible atlas",
+        body="We decided atlas still receives approved proposals.",
+    )
+    with pytest.raises(BlockedProjectError, match="denied"):
+        apply_proposal(jordan, denied)
+    assert denied.is_file()
+    result = run_sync(jordan, commit=False)
+    assert any(p.name == "lesson.visible-atlas.md" for p in result.applied)
+    skipped_names = {p.name for p, _reason in result.skipped_blocked}
+    assert denied.name in skipped_names
+    assert hidden.name in skipped_names
+    assert denied.is_file()
+    assert hidden.is_file()
+    assert not (jordan / "projects" / "secret-a" / "knowledge" / "lesson.denied-secret.md").exists()
+    assert not (jordan / "projects" / "ghost" / "knowledge" / "lesson.hidden-ghost.md").exists()
+    assert (jordan / "projects" / "atlas" / "knowledge" / "lesson.visible-atlas.md").is_file()
+    assert "denied or hidden skipped" in (result.message or "")
+
+    runner = CliRunner()
+    batch = runner.invoke(main, ["inbox", "apply", "--approved", "--path", str(jordan)])
+    assert batch.exit_code == 0, batch.output
+    assert "skipped" in batch.output
+    assert "denied" in batch.output.lower() or "hidden" in batch.output.lower()
+    assert denied.is_file()
+    assert hidden.is_file()
+    one = runner.invoke(main, ["inbox", "apply", str(denied), "--path", str(jordan)])
+    assert one.exit_code != 0
+    assert "denied" in (one.output + (one.stderr or "")).lower()
+    assert denied.is_file()
 
 
 def test_docs_no_chatgpt_connector() -> None:

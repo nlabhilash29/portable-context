@@ -25,6 +25,7 @@ from portable_context.hook import enqueue as hook_enqueue
 from portable_context.initcmd import create_private_github_repo, init_instance
 from portable_context.install import SUPPORTED_HARNESSES, install
 from portable_context.inbox import (
+    BlockedProjectError,
     _find_by_id,
     apply_proposal,
     import_conversation,
@@ -201,7 +202,13 @@ def install_cmd(
 ) -> None:
     """Stage .rulesync/ from CORE.md and run rulesync generate (user-scope). No LLM."""
     root = _instance_path(Path(instance_path) if instance_path else None)
-    names = list(harnesses) or ["cursor"]
+    from portable_context.config import load_instance_config
+
+    names = list(harnesses) or [
+        h
+        for h in load_instance_config(root).harnesses
+        if h in SUPPORTED_HARNESSES
+    ] or ["cursor"]
     for h in names:
         if h not in SUPPORTED_HARNESSES:
             raise click.ClickException(
@@ -428,16 +435,25 @@ def inbox_apply(
         click.echo("inbox empty" if not skipped_unreviewed else "inbox: nothing approved to apply")
         return
     failed = 0
+    skipped_blocked = 0
     for path in paths:
         try:
             dest = apply_proposal(root, path, project=project)
+        except BlockedProjectError as exc:
+            if apply_all or approved_only:
+                click.echo(f"skipped {path.name}: {exc}")
+                skipped_blocked += 1
+                continue
+            raise click.ClickException(str(exc)) from exc
         except (ValueError, yaml.YAMLError, BundleError) as exc:
-            if apply_all:
+            if apply_all or approved_only:
                 click.echo(f"failed {path.name}: {exc}", err=True)
                 failed += 1
                 continue
             raise click.ClickException(str(exc)) from exc
         click.echo(f"applied {path.name} → {dest}")
+    if skipped_blocked:
+        click.echo(f"skipped {skipped_blocked} denied or hidden proposal(s)")
     if failed:
         raise SystemExit(1)
 
@@ -651,19 +667,17 @@ def mcp_cmd(
     _mcp_run(instance_path, http=http, port=port, host=host)
 
 
-@main.command("sync")
-@click.option("--path", "instance_path", type=click.Path(), default=None)
-@click.option("--no-commit", is_flag=True, help="Apply approved proposals but do not git commit.")
-@click.option("--project", "project", default=None, help="Only approved proposals for this bundle.")
-def sync_cmd(instance_path: str | None, no_commit: bool, project: str | None) -> None:
-    """Apply approved inbox proposals, scan, and commit. No-op without context.yaml."""
+def _sync_root(instance_path: str | None) -> Path:
     if instance_path:
-        root = Path(instance_path).expanduser()
-    else:
-        import os
+        return Path(instance_path).expanduser()
+    import os
 
-        env_path = os.environ.get("PCTX_PATH")
-        root = Path(env_path).expanduser() if env_path else Path.cwd()
+    env_path = os.environ.get("PCTX_PATH")
+    return Path(env_path).expanduser() if env_path else Path.cwd()
+
+
+def _run_sync_cli(instance_path: str | None, no_commit: bool, project: str | None) -> None:
+    root = _sync_root(instance_path)
     try:
         from portable_context.bundle import refuse_symlinks
 
@@ -684,8 +698,123 @@ def sync_cmd(instance_path: str | None, no_commit: bool, project: str | None) ->
         click.echo(f"  applied {dest}")
     for path in result.skipped_dupes:
         click.echo(f"  skipped duplicate {path.name}")
+    for path, reason in result.skipped_blocked:
+        click.echo(f"  skipped {path.name}: {reason}")
     if result.committed:
         click.echo("  committed")
+
+
+@main.group(invoke_without_command=True)
+@click.pass_context
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+@click.option("--no-commit", is_flag=True, help="Apply approved proposals but do not git commit.")
+@click.option("--project", "project", default=None, help="Only approved proposals for this bundle.")
+def sync(ctx: click.Context, instance_path: str | None, no_commit: bool, project: str | None) -> None:
+    """Apply approved inbox proposals (scheduled sync, daily by default). No-op without context.yaml."""
+    if ctx.invoked_subcommand is None:
+        _run_sync_cli(instance_path, no_commit, project)
+
+
+@sync.command("schedule")
+@click.argument("cadence", required=False, default=None)
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+@click.option("--hour", type=int, default=None, help="0-23 (default 7).")
+@click.option("--minute", type=int, default=None, help="0-59 (default 17).")
+@click.option("--weekday", default=None, help="For weekly cadence (default mon).")
+@click.option("--monthday", type=int, default=None, help="For monthly cadence, 1-28 (default 1).")
+@click.option("--timezone", "tz_name", default=None, help="IANA timezone (default UTC).")
+@click.option("--dry-run", is_flag=True, help="Print the UTC cron and local examples; do not write.")
+@click.option("--check", "check_only", is_flag=True, help="Fail if the workflow cron does not match context.yaml.")
+def sync_schedule(
+    cadence: str | None,
+    instance_path: str | None,
+    hour: int | None,
+    minute: int | None,
+    weekday: str | None,
+    monthday: int | None,
+    tz_name: str | None,
+    dry_run: bool,
+    check_only: bool,
+) -> None:
+    """Set sync cadence in context.yaml and regenerate the workflow cron line."""
+    from portable_context.config import (
+        ConfigError,
+        apply_schedule_updates,
+        check_workflow_matches_config,
+        format_crontab,
+        format_launchd_plist,
+        load_instance_config,
+    )
+
+    root = _sync_root(instance_path)
+    from portable_context.bundle import refuse_symlinks
+
+    if root.exists():
+        refuse_symlinks(root, contents=False)
+        root = root.resolve()
+    if not is_instance_root(root):
+        click.echo("skip: not a portable-context instance (no context.yaml)")
+        return
+    try:
+        refuse_symlinks(root)
+        if check_only:
+            cron = check_workflow_matches_config(root)
+            click.echo(f"schedule ok: GitHub UTC cron {cron!r}")
+            return
+        cfg, utc_cron, local_cron = apply_schedule_updates(
+            root,
+            cadence=cadence,
+            hour=hour,
+            minute=minute,
+            weekday=weekday,
+            monthday=monthday,
+            timezone=tz_name,
+            dry_run=dry_run,
+        )
+    except (ConfigError, BundleError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    spec = cfg.sync_schedule
+    click.echo(f"cadence: {spec.cadence}" + (f" ({spec.cron_expr})" if spec.cron_expr else ""))
+    click.echo(f"timezone: {spec.timezone}")
+    click.echo(f"GitHub Actions UTC cron: {utc_cron}")
+    click.echo(
+        "GitHub cron is UTC (converted at generation time). DST changes in "
+        f"{spec.timezone} are not auto-updated until you re-run this command. "
+        "GitHub scheduled workflows can be delayed."
+    )
+    if dry_run:
+        click.echo("dry-run: context.yaml and workflow not written")
+    home = "$HOME/.portable-context"
+    click.echo("local crontab (clock in the configured timezone):")
+    click.echo(f"  {format_crontab(local_cron, f'pctx sync --path {home}')}")
+    src = cfg.sources_schedule
+    click.echo("sources crontab (not installed automatically):")
+    click.echo(
+        f"  {format_crontab(src.local_cron(), f'pctx sources run --path {home}')}"
+    )
+    click.echo("launchd snippet (local clock, not written):")
+    click.echo(
+        format_launchd_plist(
+            label="com.pctx.sync",
+            args=["/usr/bin/env", "pctx", "sync", "--path", str(root)],
+            hour=spec.hour,
+            minute=spec.minute,
+            weekday=spec.weekday if spec.cadence == "weekly" else None,
+            monthday=spec.monthday if spec.cadence == "monthly" else None,
+        ),
+        nl=False,
+    )
+    click.echo(
+        format_launchd_plist(
+            label="com.pctx.sources",
+            args=["/usr/bin/env", "pctx", "sources", "run", "--path", str(root)],
+            hour=src.hour,
+            minute=src.minute,
+            weekday=src.weekday if src.cadence == "weekly" else None,
+            monthday=src.monthday if src.cadence == "monthly" else None,
+        ),
+        nl=False,
+    )
 
 
 @main.group()
@@ -767,3 +896,65 @@ def sources_run(instance_path: str | None, provider: str | None) -> None:
     click.echo(f"wrote {len(written)} inbox proposal(s)")
     for path in written:
         click.echo(f"  {path}")
+
+
+@sources.command("schedule")
+@click.argument("cadence", required=False, default=None)
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+@click.option("--hour", type=int, default=None)
+@click.option("--minute", type=int, default=None)
+@click.option("--weekday", default=None)
+@click.option("--monthday", type=int, default=None)
+@click.option("--timezone", "tz_name", default=None)
+@click.option("--dry-run", is_flag=True)
+def sources_schedule(
+    cadence: str | None,
+    instance_path: str | None,
+    hour: int | None,
+    minute: int | None,
+    weekday: str | None,
+    monthday: int | None,
+    tz_name: str | None,
+    dry_run: bool,
+) -> None:
+    """Set sources.cadence in context.yaml and print crontab / launchd examples. Never writes a crontab."""
+    from portable_context.config import (
+        ConfigError,
+        apply_sources_schedule_updates,
+        format_crontab,
+        format_launchd_plist,
+    )
+
+    root = _instance_path(Path(instance_path) if instance_path else None)
+    try:
+        from portable_context.bundle import refuse_symlinks
+
+        refuse_symlinks(root)
+        cfg, local_cron = apply_sources_schedule_updates(
+            root,
+            cadence=cadence,
+            hour=hour,
+            minute=minute,
+            weekday=weekday,
+            monthday=monthday,
+            timezone=tz_name,
+            dry_run=dry_run,
+        )
+    except (ConfigError, BundleError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    spec = cfg.sources_schedule
+    if dry_run:
+        click.echo("dry-run: context.yaml not written")
+    click.echo(f"sources cadence: {spec.cadence} timezone={spec.timezone}")
+    click.echo(format_crontab(local_cron, f"pctx sources run --path {root}"))
+    click.echo(
+        format_launchd_plist(
+            label="com.pctx.sources",
+            args=["/usr/bin/env", "pctx", "sources", "run", "--path", str(root)],
+            hour=spec.hour,
+            minute=spec.minute,
+            weekday=spec.weekday if spec.cadence == "weekly" else None,
+            monthday=spec.monthday if spec.cadence == "monthly" else None,
+        ),
+        nl=False,
+    )

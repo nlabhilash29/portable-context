@@ -182,8 +182,10 @@ def test_every_cli_subcommand_refuses_symlinked_instance(jordan: Path, tmp_path:
         ["hook", "enqueue", "--path", str(jordan), "--harness", "cursor"],
         ["mcp", "--path", str(jordan)],
         ["sync", "--path", str(jordan)],
+        ["sync", "schedule", "--check", "--path", str(jordan)],
         ["sources", "list", "--path", str(jordan)],
         ["sources", "run", "--path", str(jordan)],
+        ["sources", "schedule", "--path", str(jordan)],
         [
             "sources",
             "add",
@@ -224,7 +226,14 @@ def test_every_cli_subcommand_refuses_symlinked_instance(jordan: Path, tmp_path:
         "review",
     }
     assert set(main.commands["hook"].commands) == {"enqueue"}
-    assert set(main.commands["sources"].commands) == {"add", "list", "remove", "run"}
+    assert set(main.commands["sync"].commands) == {"schedule"}
+    assert set(main.commands["sources"].commands) == {
+        "add",
+        "list",
+        "remove",
+        "run",
+        "schedule",
+    }
     assert "init" in covered
     assert "mcp" in covered
     runner = CliRunner()

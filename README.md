@@ -170,8 +170,8 @@ pctx sources add --tool codex --root ~/.codex/sessions --project atlas
 live global install; `--dry-run` lists files without it.
 
 Local session ingest is opt-in (`pctx sources add`); `pctx sources run` writes
-**pending** inbox suggestions. Nightly `pctx sync` applies **approved** only.
-See [daily-sync.md](docs/design/daily-sync.md).
+**pending** inbox suggestions. Scheduled `pctx sync` (daily by default) applies
+**approved** only. See [daily-sync.md](docs/design/daily-sync.md).
 
 ## Deploy your own MCP (Render)
 
@@ -255,6 +255,52 @@ See [docs/design/project-bundles.md](docs/design/project-bundles.md).
 | `pctx inbox import` | no | Redact a conversation summary into `inbox/` only, tagged by project |
 | `pctx distill` | **BYOK** | Transcript → inbox proposals |
 | `pctx mcp` | no | stdio MCP, or `--http` streamable HTTP (install the `[mcp]` extra from git) |
+| `pctx sync` | no | Apply **approved** inbox proposals (scheduled sync, daily by default) |
+| `pctx sync schedule` | no | Set cadence in `context.yaml` and regenerate the workflow cron |
+
+## Customize
+
+Forkers pick cadence and other preferences in **instance** `context.yaml` (not in code).
+`pctx sync schedule weekly --hour 9 --timezone America/New_York` writes the knobs
+and the matching GitHub UTC cron. Unknown keys/values fail closed.
+
+| Key | Default | Allowed | Example |
+| --- | --- | --- | --- |
+| `sync.cadence` | `daily` | `daily` \| `weekly` \| `monthly` \| `cron:<5-field>` | `weekly` |
+| `sync.hour` | `7` | 0–23 | `9` |
+| `sync.minute` | `17` | 0–59 | `30` |
+| `sync.weekday` | `mon` | `sun`–`sat` (weekly) | `fri` |
+| `sync.monthday` | `1` | 1–28 (monthly) | `15` |
+| `sync.timezone` | `UTC` | IANA name | `America/New_York` |
+| `sync.auto_approve` | `false` | `true` \| `false` | `false` |
+| `sync.dedupe_min_chars` | `40` | integer ≥ 1 | `80` |
+| `sources.cadence` | `daily` | same vocabulary as `sync.cadence` | `daily` |
+| `sources.hour` / `.minute` / `.weekday` / `.monthday` / `.timezone` | `7` / `20` / `mon` / `1` / `UTC` | same ranges as `sync.*` | `--minute 20` |
+| `harnesses` | `claude-code` + `cursor` enabled | mapping `{name: {enabled, scope}}` or a list of names | `[cursor, claude-code]` |
+| `default_harness` | `cursor` | known harness name | `claude-code` |
+| `import.max_total_bytes` | `2GiB` | integer bytes or `KiB`/`MiB`/`GiB`; CLI `--max-size` overrides | `1GiB` |
+| `import.max_member_bytes` | `512MiB` | integer bytes or `KiB`/`MiB`/`GiB` | `256MiB` |
+| `inbox.retention_days` | `null` (keep forever) | `null` or 0–3650; prunes **applied** + **rejected** only | `90` |
+| `compile.core_max_bytes` | `24000` | integer | `32000` |
+| `compile.core_max_lines` | `180` | integer | `220` |
+| `compile.chatgpt_max_chars` | `4900` | integer | `4900` |
+| `compile.chatgpt_project_max_chars` | `8000` | integer | `8000` |
+| `compile.context_max_bytes` / `knowledge_max_bytes` / `export_max_bytes` / `agents_max_bytes` | `24000` / `48000` / `65536` / `32768` | integer; instance default for new bundle budgets | `48000` |
+| `privacy.deny_patterns_extra` | `[]` | list of regex strings (adds detectors) | `['\\bleak\\b']` |
+| `scan.extra_patterns` | `[]` | list of regex strings (adds detectors) | `['\\binternal-id\\b']` |
+| `scan.strict` | omit / `true` | `true` only (`false` is refused) | `true` |
+| `providers.*` | see template | known providers; secrets stay in env | `openai.model: gpt-6-luna` |
+
+`pctx sync schedule --check` (also in test CI and at the start of the scheduled workflow) fails if `.github/workflows/pctx-sync.yml` cron drifts from `sync.*`. GitHub cron is UTC, converted at generation time. DST in `sync.timezone` is **not** auto-updated until you re-run `pctx sync schedule`. GitHub scheduled workflows can be delayed. Cadence more frequent than hourly is refused.
+
+**Deliberately fixed** (not knobs — privacy and product invariants):
+
+- `instance_only` default on import and HTTP MCP refusal of `instance_only` unless `PCTX_MCP_SERVE_INSTANCE_ONLY` — fail-closed export
+- Unknown / denied / `.pctxignore`-hidden slugs are never listed or writable over HTTP (generic `unknown project`)
+- Review gate: only `review: approved` proposals merge on `pctx sync` / `inbox apply --all`
+- GitHub Action permissions stay `contents: write` only
+- No ChatGPT connector (ChatGPT has no custom write-back connector route; use `pctx pull --harness chatgpt-project`)
+- Built-in secret and PII detectors cannot be disabled or loosened; config may only **add** patterns or set `scan.strict: true`
 
 Remote MCP deploy/connect notes: [docs/connectors.md](docs/connectors.md).
 Do not deploy without the captain's word.

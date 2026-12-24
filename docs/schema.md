@@ -91,4 +91,7 @@ source files.
 ## `context.yaml`
 
 See `templates/instance/context.yaml`. No secrets. Provider **keys** are
-environment variables only ([byok.md](byok.md)).
+environment variables only ([byok.md](byok.md)). Cadence, harnesses, import
+caps, inbox retention, and compile budgets are documented in the README
+[Customize](../README.md#customize) table. Unknown keys fail closed. Scan
+config may only add patterns.

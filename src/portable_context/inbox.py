@@ -20,6 +20,11 @@ from portable_context.rulesync_wrap import permalink_from_id
 from portable_context.scan import load_extra_patterns, redact, redact_data, scan_proposal_text
 from portable_context.schema import validate_frontmatter
 
+
+class BlockedProjectError(ValueError):
+    """Proposal targets a deny_projects or ``.pctxignore``-hidden slug. Leave it in inbox."""
+
+
 CONCEPT_FIELDS = {
     "type",
     "id",
@@ -280,8 +285,20 @@ def apply_proposal(
     existing = _find_by_id(instance_root, ident) if ident else None
     updating = action == "update" or (action == "add" and existing is not None)
     if tagged:
-        from portable_context.bundle import require_listable_project
+        from portable_context.bundle import (
+            bundle_is_ignored,
+            is_denied_slug,
+            require_listable_project,
+        )
 
+        if is_denied_slug(instance_root, tagged):
+            raise BlockedProjectError(
+                f"refusing to apply: project {tagged!r} is denied (privacy.deny_projects)"
+            )
+        if bundle_is_ignored(instance_root, tagged):
+            raise BlockedProjectError(
+                f"refusing to apply: project {tagged!r} is hidden (.pctxignore)"
+            )
         require_listable_project(instance_root, tagged)
     if updating and existing is not None:
         from portable_context.bundle import OwnerKind
@@ -368,6 +385,10 @@ def apply_proposal(
         from portable_context.bundle import restriction_of
 
         dest_restriction = restriction_of(instance_root, dest, concept_meta)
+        if dest_restriction.blocked:
+            raise BlockedProjectError(
+                f"refusing to apply: destination {dest} is denied or hidden"
+            )
         for old_id in old_ids:
             old_path = _find_by_id(instance_root, old_id)
             if old_path is None:
@@ -402,6 +423,12 @@ def apply_proposal(
         return dest
 
     dest = destination_for(concept_meta, instance_root)
+    from portable_context.bundle import restriction_of
+
+    if restriction_of(instance_root, dest, concept_meta).blocked:
+        raise BlockedProjectError(
+            f"refusing to apply: destination {dest} is denied or hidden"
+        )
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists() and not existing:
         occupying = parse_concept(dest)

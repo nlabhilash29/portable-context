@@ -134,7 +134,7 @@ def test_denied_bundle_supersede_is_refused(jordan: Path, tmp_path: Path) -> Non
         body=f"## Observations\n\n{canary}\n",
         action="supersede",
     )
-    with pytest.raises(ValueError, match="less restricted"):
+    with pytest.raises(ValueError, match="denied|hidden|less restricted"):
         apply_proposal(jordan, proposal)
     assert src.read_text(encoding="utf-8") == before
     assert not (

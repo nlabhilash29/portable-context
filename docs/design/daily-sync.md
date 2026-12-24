@@ -1,4 +1,4 @@
-# Daily context sync
+# Scheduled sync (daily by default)
 
 Write-back so a Portable Context instance stays current without pasting.
 Four parts. All of them keep the fail-closed privacy invariants:
@@ -33,11 +33,16 @@ account you care about.
 pctx pull <slug> --harness chatgpt-project --dest ./out
 ```
 
-## 2. Nightly sync (GitHub Action)
+## 2. Scheduled sync (GitHub Action, daily by default)
 
 Template workflow: `templates/instance/.github/workflows/pctx-sync.yml`
-(copied by `pctx init`). Cron `17 7 * * *` plus `workflow_dispatch`.
-Permissions: `contents: write` only.
+(copied by `pctx init`). Default cron `17 7 * * *` (07:17 UTC) plus `workflow_dispatch`.
+Override in instance `context.yaml` (`sync.cadence`, `sync.hour`, `sync.timezone`, …)
+and run `pctx sync schedule` to rewrite **only** the `- cron:` line.
+`pctx sync schedule --check` fails if the workflow drifts from the config.
+Permissions: `contents: write` only. GitHub cron is UTC (converted at generation
+time from `sync.timezone`). DST is not auto-updated; GitHub schedules can be delayed.
+Cadence more frequent than hourly is refused.
 
 `pctx sync`:
 
@@ -47,7 +52,9 @@ Permissions: `contents: write` only.
 - Fail-closed privacy scan of the tree **before** apply and **before** commit.
   Any finding refuses the commit.
 - Respects `owner_of` / `restriction_of` / deny_projects (via `apply_proposal`).
-  Never moves content across projects.
+  Proposals tagged with a `privacy.deny_projects` or `.pctxignore`-hidden slug
+  are **skipped** (left in `inbox/` with a reason). Never moves content across
+  projects.
 - Commits with `pctx sync: apply N approved inbox proposal(s)`.
 
 `pctx inbox apply --all` and `pctx inbox apply --approved` use the same
@@ -63,7 +70,8 @@ the public repo). Commands:
 pctx sources add          # interactive detector, or --tool --root --project
 pctx sources list
 pctx sources remove ID    # takes effect immediately
-pctx sources run          # daily job → pending inbox suggestions
+pctx sources run          # scheduled job (daily by default) → pending inbox suggestions
+pctx sources schedule     # set sources.cadence; prints crontab/launchd (never installs them)
 pctx inbox review         # list pending; --approve / --reject ids
 ```
 
@@ -128,6 +136,23 @@ Cron example (Linux / macOS):
 ```
 
 The CLI never writes launchd plists or crontab entries.
+`pctx sources schedule` and `pctx sync schedule` print examples from
+`sources.*` / `sync.*` in `context.yaml`.
+
+## Customize (no rigid setups)
+
+Cadence is **daily by default**, but forkers change it in instance `context.yaml`
+without editing Python. `pctx sync schedule <cadence> --hour --timezone …`
+rewrites **only** the workflow `- cron:` line (GitHub UTC, converted from
+`sync.timezone` at generation time). DST is not auto-updated; GitHub can delay
+scheduled jobs. `pctx sync schedule --check` is merge-blocking drift detection.
+
+Full key table: [README Customize](../../README.md#customize).
+
+**Deliberately not knobs:** `instance_only` defaults and HTTP MCP refusal;
+unknown/hidden slug errors; the approved-only review gate; Action
+`contents: write` only; no ChatGPT connector; built-in secret/PII detectors
+(config may only add patterns or `scan.strict: true`).
 
 ## 4. One-time bulk import
 

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from portable_context.concept import split_frontmatter
-from portable_context.inbox import apply_proposal, list_inbox
+from portable_context.inbox import BlockedProjectError, apply_proposal, list_inbox
 from portable_context.scan import load_extra_patterns, scan_proposal_text, scan_tree
 
 REVIEW_APPROVED = "approved"
@@ -26,6 +26,7 @@ class SyncResult:
     skipped: str | None = None
     applied: list[Path] = field(default_factory=list)
     skipped_dupes: list[Path] = field(default_factory=list)
+    skipped_blocked: list[tuple[Path, str]] = field(default_factory=list)
     failed: list[tuple[Path, str]] = field(default_factory=list)
     committed: bool = False
     message: str = ""
@@ -46,7 +47,14 @@ def fingerprint(title: str, body: str) -> str:
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:20]
 
 
-def near_identical(a_title: str, a_body: str, b_title: str, b_body: str) -> bool:
+def near_identical(
+    a_title: str,
+    a_body: str,
+    b_title: str,
+    b_body: str,
+    *,
+    min_chars: int = 40,
+) -> bool:
     """True when two entries are the same text or one contains the other (long overlap)."""
     a = _norm_text(f"{a_title}\n{a_body}")
     b = _norm_text(f"{b_title}\n{b_body}")
@@ -55,7 +63,7 @@ def near_identical(a_title: str, a_body: str, b_title: str, b_body: str) -> bool
     if a == b:
         return True
     shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
-    if shorter in longer and len(shorter) >= 40:
+    if shorter in longer and len(shorter) >= min_chars:
         return True
     return fingerprint(a_title, a_body) == fingerprint(b_title, b_body)
 
@@ -213,6 +221,12 @@ def run_sync(
         )
 
     refuse_symlinks(root)
+    from portable_context.config import ConfigError, load_instance_config, prune_inbox
+
+    try:
+        inst_cfg = load_instance_config(root)
+    except ConfigError as exc:
+        raise SyncError(str(exc)) from exc
     extra = load_extra_patterns(root)
     pre = scan_tree(root)
     if pre:
@@ -221,11 +235,7 @@ def run_sync(
 
     approved = list_approved(root, project=project)
     result = SyncResult()
-    if not approved:
-        result.message = "sync: no approved inbox proposals"
-        return result
-
-    if commit:
+    if commit and (approved or inst_cfg.retention_days is not None):
         require_git_identity(root)
 
     existing = _existing_concept_texts(root)
@@ -241,11 +251,17 @@ def run_sync(
                 "privacy scan failed; refuse to sync:\n" + listing
             )
         title = str(meta.get("title") or "")
-        if any(near_identical(title, body, t, b) for t, b in existing + batch_seen):
+        if any(
+            near_identical(title, body, t, b, min_chars=inst_cfg.dedupe_min_chars)
+            for t, b in existing + batch_seen
+        ):
             result.skipped_dupes.append(path)
             continue
         try:
             dest = apply_proposal(root, path, touched=touched)
+        except BlockedProjectError as exc:
+            result.skipped_blocked.append((path, str(exc)))
+            continue
         except (ValueError, SyncError) as exc:
             result.failed.append((path, str(exc)))
             continue
@@ -262,13 +278,26 @@ def run_sync(
         listing = "\n".join(f.format() for f in post)
         raise SyncError("privacy scan failed; refuse to commit:\n" + listing)
 
+    pruned = prune_inbox(root, retention_days=inst_cfg.retention_days)
+    for path in pruned:
+        if path not in touched:
+            touched.append(path)
+
     n = len(result.applied)
     d = len(result.skipped_dupes)
-    message = f"pctx sync: apply {n} approved inbox proposal(s)"
-    if d:
-        message += f" ({d} near-duplicate skipped)"
+    blocked = len(result.skipped_blocked)
+    if n or d or pruned or blocked:
+        message = f"pctx sync: apply {n} approved inbox proposal(s)"
+        if d:
+            message += f" ({d} near-duplicate skipped)"
+        if blocked:
+            message += f" ({blocked} denied or hidden skipped)"
+        if pruned:
+            message += f" (pruned {len(pruned)} archived inbox file(s))"
+    else:
+        message = "sync: no approved inbox proposals"
     result.message = message
     result.staged = list(touched)
-    if commit and n:
+    if commit and (n or pruned):
         result.committed = _commit_paths(root, message, touched)
     return result

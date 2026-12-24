@@ -8,6 +8,7 @@ import shutil
 import stat
 import tempfile
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,8 @@ DEFAULT_MAX_MEMBER = 512 * 1024 * 1024
 _EXTRACT_CHUNK = 1024 * 1024
 _S_IFMT = 0o170000
 _S_IFLNK = 0o120000
+# Declared-size / CRC lies surface as these, not as a clean ExportError.
+_EXTRACT_CORRUPT = (zipfile.BadZipFile, zlib.error, EOFError, OSError)
 
 
 class ExportError(BundleError):
@@ -170,7 +173,13 @@ def extract_zip(
                 member_got = 0
                 with zf.open(info, "r") as src, target.open("wb") as out:
                     while True:
-                        chunk = src.read(_EXTRACT_CHUNK)
+                        try:
+                            chunk = src.read(_EXTRACT_CHUNK)
+                        except _EXTRACT_CORRUPT as exc:
+                            raise ExportError(
+                                f"zip is corrupt or truncated while extracting "
+                                f"{info.filename!r}: {exc}"
+                            ) from exc
                         if not chunk:
                             break
                         member_got += len(chunk)
@@ -182,6 +191,16 @@ def extract_zip(
                                 f"while extracting {info.filename!r}"
                             )
                         out.write(chunk)
+    except ExportError:
+        if empty_start:
+            shutil.rmtree(dest, ignore_errors=True)
+        raise
+    except _EXTRACT_CORRUPT as exc:
+        if empty_start:
+            shutil.rmtree(dest, ignore_errors=True)
+        raise ExportError(
+            f"zip is corrupt or truncated while extracting {zip_path.name}: {exc}"
+        ) from exc
     except Exception:
         if empty_start:
             shutil.rmtree(dest, ignore_errors=True)
@@ -480,6 +499,16 @@ def import_export_zip(
     zip_path = Path(zip_path).expanduser()
     refuse_symlinks(instance_root)
     refuse_symlinks(zip_path, contents=False)
+    from portable_context.config import ConfigError, load_instance_config
+
+    try:
+        inst_cfg = load_instance_config(instance_root)
+    except ConfigError as exc:
+        raise ExportError(str(exc)) from exc
+    if max_size is None:
+        max_size = inst_cfg.import_max_total
+    if max_member_size is None:
+        max_member_size = inst_cfg.import_max_member
     instance_root = instance_root.resolve()
     zip_path = zip_path.resolve()
     if zip_path.is_symlink() or not zip_path.is_file():
