@@ -145,6 +145,13 @@ def pull(
                 "--allow-private requires --dest (a local directory outside git)"
             )
         root = _instance_path(Path(instance_path) if instance_path else None)
+        if allow_private and dest:
+            from portable_context.bundle import refuse_nonlocal_dest_string
+
+            try:
+                refuse_nonlocal_dest_string(dest)
+            except BundleError as exc:
+                raise click.ClickException(str(exc)) from exc
         target = Path(dest).expanduser() if dest else Path.cwd()
         try:
             written = pull_projects(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -319,3 +320,222 @@ def test_allow_private_refused_pull_cleans_stale_outputs(
         )
     assert not (dest / "claude-project" / "private-lab" / "instructions.md").exists()
     assert user.is_file()
+
+
+def _git_init_repo(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init"], cwd=path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.email", "owner@example.com"],
+        cwd=path,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Owner"],
+        cwd=path,
+        check=True,
+        capture_output=True,
+    )
+    (path / "README.md").write_text("synthetic\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "init"],
+        cwd=path,
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_allow_private_refuses_dotdot_dest_into_git_repo(
+    jordan: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    repo = tmp_path / "repo"
+    _git_init_repo(repo)
+    missing = tmp_path / "nope"
+    assert not missing.exists()
+
+    abs_dest = f"{tmp_path}/nope/../repo/cli"
+    with pytest.raises(BundleError, match="git working tree"):
+        pull_projects(jordan, ["private-lab"], Path(abs_dest), allow_private=True)
+    assert not (repo / "cli").exists()
+    abs_cli = CliRunner().invoke(
+        main,
+        [
+            "pull",
+            "private-lab",
+            "--path",
+            str(jordan),
+            "--allow-private",
+            "--dest",
+            abs_dest,
+        ],
+    )
+    assert abs_cli.exit_code != 0
+    assert "git working tree" in _cli_blob(abs_cli).lower()
+    assert not (repo / "cli").exists()
+
+    monkeypatch.chdir(tmp_path)
+    rel_dest = "nope/../repo/o4"
+    with pytest.raises(BundleError, match="git working tree"):
+        pull_projects(jordan, ["private-lab"], Path(rel_dest), allow_private=True)
+    assert not (repo / "o4").exists()
+    rel_cli = CliRunner().invoke(
+        main,
+        [
+            "pull",
+            "private-lab",
+            "--path",
+            str(jordan),
+            "--allow-private",
+            "--dest",
+            rel_dest,
+        ],
+    )
+    assert rel_cli.exit_code != 0
+    assert "git working tree" in _cli_blob(rel_cli).lower()
+    assert not (repo / "o4").exists()
+
+
+def test_allow_private_refuses_when_git_env_set(
+    jordan: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    dest = tmp_path / "env-out"
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
+        monkeypatch.setenv(name, str(tmp_path / "somewhere"))
+        with pytest.raises(BundleError, match="unset GIT_DIR"):
+            pull_projects(jordan, ["private-lab"], dest, allow_private=True)
+        result = CliRunner().invoke(
+            main,
+            [
+                "pull",
+                "private-lab",
+                "--path",
+                str(jordan),
+                "--allow-private",
+                "--dest",
+                str(dest),
+            ],
+        )
+        assert result.exit_code != 0
+        blob = _cli_blob(result)
+        assert "unset GIT_DIR" in blob
+        assert not dest.exists()
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_allow_private_gitignore_exclusive_create_keeps_racer(
+    jordan: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from portable_context import bundle as bundle_mod
+
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    dest = tmp_path / "race-out"
+    dest.mkdir()
+    real_open = os.open
+
+    def racing_open(path, flags, mode=0o777, *args, **kwargs):  # type: ignore[no-untyped-def]
+        target = Path(path)
+        if target.name == ".gitignore" and flags & os.O_EXCL:
+            target.write_text("keep-race\n", encoding="utf-8")
+            raise FileExistsError(path)
+        return real_open(path, flags, mode, *args, **kwargs)
+
+    monkeypatch.setattr(bundle_mod.os, "open", racing_open)
+    pull_projects(
+        jordan, ["private-lab"], dest, allow_private=True, harnesses=["grok-bot"]
+    )
+    assert (dest / ".gitignore").read_text(encoding="utf-8") == "keep-race\n"
+    assert (dest / "skills" / "private-lab" / "SKILL.md").is_file()
+
+
+def test_allow_private_refuses_nonregular_gitignore(
+    jordan: Path, tmp_path: Path
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+
+    dest_dir = tmp_path / "ignore-dir"
+    dest_dir.mkdir()
+    (dest_dir / ".gitignore").mkdir()
+    with pytest.raises(BundleError, match="not a regular file"):
+        pull_projects(jordan, ["private-lab"], dest_dir, allow_private=True)
+    assert not (dest_dir / "AGENTS.md").exists()
+
+    dest_link = tmp_path / "ignore-link"
+    dest_link.mkdir()
+    target = tmp_path / "ignore-target"
+    target.write_text("*\n", encoding="utf-8")
+    (dest_link / ".gitignore").symlink_to(target)
+    with pytest.raises(BundleError, match="symlink|not a regular file"):
+        pull_projects(jordan, ["private-lab"], dest_link, allow_private=True)
+    assert not (dest_link / "AGENTS.md").exists()
+
+
+def test_allow_private_refuses_file_url_dest(jordan: Path, tmp_path: Path) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    raw = "file:///tmp/pctx-private-out"
+    result = CliRunner().invoke(
+        main,
+        [
+            "pull",
+            "private-lab",
+            "--path",
+            str(jordan),
+            "--allow-private",
+            "--dest",
+            raw,
+        ],
+    )
+    blob = _cli_blob(result).lower()
+    assert result.exit_code != 0
+    assert "local --dest" in blob or "refusing" in blob
+    collapsed = Path(raw)
+    assert not collapsed.exists()
+    assert not (tmp_path / "pctx-private-out").exists()
+    cwd_hit = Path.cwd() / "file:"
+    assert not cwd_hit.exists()
+
+
+def test_allow_private_refuses_case_variant_instance_dest(
+    jordan: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from portable_context import bundle as bundle_mod
+
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    monkeypatch.setattr(bundle_mod, "_fs_case_insensitive", lambda _anchor: True)
+    variant = jordan.parent / jordan.name.swapcase() / "private-out"
+    with pytest.raises(BundleError, match="instance repo"):
+        pull_projects(jordan, ["private-lab"], variant, allow_private=True)
+    assert not (jordan / "private-out").exists()
+    if variant.parent.exists():
+        assert not variant.exists()
+
+
+def test_allow_private_refuses_linked_worktree_and_gitfile(
+    jordan: Path, tmp_path: Path
+) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    main_repo = tmp_path / "main-repo"
+    _git_init_repo(main_repo)
+    linked = tmp_path / "linked-wt"
+    subprocess.run(
+        ["git", "worktree", "add", str(linked)],
+        cwd=main_repo,
+        check=True,
+        capture_output=True,
+    )
+    assert (linked / ".git").is_file()
+    dest = linked / "out"
+    with pytest.raises(BundleError, match="git working tree"):
+        pull_projects(jordan, ["private-lab"], dest, allow_private=True)
+    assert not dest.exists()
+
+    submodule = tmp_path / "sub-style"
+    submodule.mkdir()
+    (submodule / ".git").write_text("gitdir: ../main-repo/.git/modules/sub\n", encoding="utf-8")
+    dest2 = submodule / "out"
+    with pytest.raises(BundleError, match="git working tree"):
+        pull_projects(jordan, ["private-lab"], dest2, allow_private=True)
+    assert not dest2.exists()

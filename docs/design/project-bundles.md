@@ -232,7 +232,14 @@ redacts-then-writes.
    invocation. The flag lifts the instance_only gate only for the named
    slugs. `--dest` is required and must be a local path outside any git
    working tree and outside the instance repo; dest must not be a symlink
-   or traverse one (`refuse_symlinks`). The fail-closed secret scan still
+   or traverse one (`refuse_symlinks`). Dest is resolved non-strictly
+   before the git walk so a missing segment plus `..` cannot skip a repo.
+   `--allow-private` refuses when `GIT_DIR`, `GIT_WORK_TREE`, or
+   `GIT_COMMON_DIR` is set. URL dests are refused from the raw `--dest`
+   string. A dest `.gitignore` that is not a regular file is refused
+   before any private write; a missing `.gitignore` is created with
+   exclusive-create. Instance containment uses `samefile` and, on a
+   case-insensitive filesystem, a normcase prefix check. The fail-closed secret scan still
    runs first. `.pctxignore`, `privacy.deny_projects`, HIDDEN/ignored
    content, budgets, and membership rules are unchanged; `deny_projects`
    slugs stay refused. Attached instance_only bundles are omitted unless

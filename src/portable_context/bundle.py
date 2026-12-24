@@ -280,29 +280,57 @@ def refuse_symlinks(
         )
 
 
-def _require_local_dest(dest: Path) -> None:
-    text = str(dest)
-    if "://" in text or text.startswith("git@"):
+_GIT_ENV_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
+_WIN_DRIVE_DEST = re.compile(r"^[A-Za-z]:[\\/]")
+_URL_SCHEME_DEST = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:(?:/|//)")
+
+
+def refuse_nonlocal_dest_string(raw: str) -> None:
+    """Refuse URL dests from the raw ``--dest`` string, before ``Path()`` collapses them."""
+    text = str(raw).strip()
+    if _WIN_DRIVE_DEST.match(text):
+        return
+    if _URL_SCHEME_DEST.match(text) or text.startswith("git@"):
         raise BundleError(
             f"--allow-private requires a local --dest path; refusing {text!r}"
         )
 
 
+def _require_local_dest(dest: Path | str) -> None:
+    refuse_nonlocal_dest_string(str(dest))
+
+
+def refuse_git_env() -> None:
+    """Fail closed: do not guess a work tree from GIT_* environment variables."""
+    present = [name for name in _GIT_ENV_VARS if name in os.environ]
+    if present:
+        listed = ", ".join(present)
+        raise BundleError(
+            "--allow-private refuses to run while "
+            f"{listed} is set; unset GIT_DIR, GIT_WORK_TREE, and GIT_COMMON_DIR"
+        )
+
+
+def _resolve_nonstrict(path: Path) -> Path:
+    raw = Path(path).expanduser()
+    try:
+        return raw.resolve()
+    except OSError:
+        return raw
+
+
 def dest_git_worktree(dest: Path) -> Path | None:
     """Git toplevel if ``dest`` sits in a working tree, else None.
 
-    Walks ``dest`` and each ancestor looking for a ``.git`` file or directory.
-    ``dest`` need not exist yet.
+    Resolves ``dest`` non-strictly first so a missing segment plus ``..``
+    cannot skip a later git repo. Then walks the existing ancestor looking
+    for a ``.git`` file or directory. ``dest`` need not exist yet.
     """
-    raw = Path(dest).expanduser()
-    probe = raw
+    resolved = _resolve_nonstrict(dest)
+    probe = resolved
     while not probe.exists() and probe.parent != probe:
         probe = probe.parent
-    try:
-        probe_res = probe.resolve()
-    except OSError:
-        probe_res = probe
-    for candidate in (probe_res, *probe_res.parents):
+    for candidate in (probe, *probe.parents):
         marker = candidate / ".git"
         try:
             if marker.exists() or marker.is_symlink():
@@ -312,21 +340,84 @@ def dest_git_worktree(dest: Path) -> Path | None:
     return None
 
 
+def _fs_case_insensitive(anchor: Path) -> bool:
+    """True when ``anchor`` sits on a filesystem that treats case as equal."""
+    if os.path.normcase("A") != "A":
+        return True
+    probe = Path(anchor)
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    name = probe.name
+    swapped = name.swapcase()
+    if not name or swapped == name:
+        return False
+    alt = probe.with_name(swapped)
+    try:
+        return alt.exists() and os.path.samefile(probe, alt)
+    except OSError:
+        return False
+
+
 def dest_inside_instance(root: Path, dest: Path) -> bool:
-    """True when resolved ``dest`` is the instance root or a path under it."""
-    root_res = Path(root).expanduser().resolve()
-    dest_res = Path(dest).expanduser().resolve()
+    """True when ``dest`` is the instance root or a path under it.
+
+    Uses ``os.path.samefile`` on the existing ancestor chain, then a
+    normcase prefix check when the filesystem is case-insensitive.
+    """
+    root_res = _resolve_nonstrict(root)
+    dest_res = _resolve_nonstrict(dest)
+    probe = dest_res
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    current = probe
+    while True:
+        try:
+            if current.exists() and root_res.exists() and os.path.samefile(current, root_res):
+                return True
+        except OSError:
+            pass
+        if current.parent == current:
+            break
+        current = current.parent
     if dest_res == root_res:
         return True
     try:
         dest_res.relative_to(root_res)
         return True
     except ValueError:
-        return False
+        pass
+    if _fs_case_insensitive(root_res):
+        # normcase is a no-op on macOS; casefold after the probe so a
+        # differently spelled dest into the instance is still refused.
+        root_key = os.path.normcase(str(root_res)).casefold()
+        dest_key = os.path.normcase(str(dest_res)).casefold()
+        sep = os.sep.casefold()
+        if dest_key == root_key or dest_key.startswith(root_key + sep):
+            return True
+    return False
 
 
-def refuse_private_dest(root: Path, dest: Path) -> None:
+def refuse_private_gitignore(dest: Path) -> None:
+    """Refuse a dest ``.gitignore`` that is not a regular file."""
+    path = _resolve_nonstrict(dest) / ".gitignore"
+    try:
+        exists = path.exists() or path.is_symlink()
+    except OSError:
+        exists = path.is_symlink()
+    if not exists:
+        return
+    if path.is_symlink() or not path.is_file():
+        raise BundleError(
+            "--allow-private refuses dest .gitignore that is not a regular file: "
+            f"{path}"
+        )
+
+
+def refuse_private_dest(root: Path, dest: Path, *, dest_text: str | None = None) -> None:
     """Fail closed: ``--allow-private`` dest must be local, outside git, outside the instance."""
+    refuse_git_env()
+    if dest_text is not None:
+        refuse_nonlocal_dest_string(dest_text)
     dest_raw = Path(dest).expanduser()
     _require_local_dest(dest_raw)
     git_root = dest_git_worktree(dest_raw)
@@ -340,6 +431,7 @@ def refuse_private_dest(root: Path, dest: Path) -> None:
             "--allow-private refuses dest inside the instance repo "
             f"({Path(root).expanduser().resolve()})"
         )
+    refuse_private_gitignore(dest_raw)
 
 
 def mark_private_text(text: str) -> str:
@@ -387,9 +479,22 @@ def _warn_private_export(slugs: list[str], dest: Path) -> None:
 
 def _ensure_private_gitignore(dest: Path) -> Path | None:
     path = Path(dest) / ".gitignore"
-    if path.exists() or path.is_symlink():
+    refuse_private_gitignore(dest)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(path, flags, 0o644)
+    except FileExistsError:
+        refuse_private_gitignore(dest)
         return None
-    path.write_text(PCTX_PRIVATE_GITIGNORE, encoding="utf-8")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(PCTX_PRIVATE_GITIGNORE)
+    except Exception:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise
     return path
 
 
@@ -1689,6 +1794,8 @@ def write_dest_render(
         return _planned_dest_paths(slugs, dest, names)
     planned = _plan_dest_outputs(root, slugs, names, mark_private=allow_private)
     dest.mkdir(parents=True, exist_ok=True)
+    if allow_private:
+        refuse_private_gitignore(dest)
     _remove_generated_dest_outputs(dest, slugs, names)
     written = _commit_dest_outputs(dest, planned)
     if allow_private:
