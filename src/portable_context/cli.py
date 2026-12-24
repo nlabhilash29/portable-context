@@ -41,6 +41,46 @@ from portable_context.install_spec import pip_git_spec
 from portable_context.scan import default_public_root, scan_tree
 
 
+def _echo_schedule_examples(
+    *,
+    spec,
+    command: str,
+    label: str,
+    args: list[str],
+) -> None:
+    from portable_context.config import (
+        format_crontab,
+        format_launchd_plist,
+        launchd_from_cron_expr,
+    )
+
+    if spec.cadence == "cron":
+        expr = spec.cron_expr or spec.local_cron()
+        click.echo("crontab (UTC; CRON_TZ=UTC where supported):")
+        click.echo(f"  {format_crontab(expr, command, utc=True)}")
+        snippet = launchd_from_cron_expr(expr, label=label, args=args)
+        if snippet:
+            click.echo("launchd snippet (UTC, not written):")
+            click.echo(snippet, nl=False)
+        else:
+            click.echo("launchd: use the crontab line")
+        return
+    click.echo("local crontab (clock in the configured timezone):")
+    click.echo(f"  {format_crontab(spec.local_cron(), command)}")
+    click.echo("launchd snippet (local clock, not written):")
+    click.echo(
+        format_launchd_plist(
+            label=label,
+            args=args,
+            hour=spec.hour,
+            minute=spec.minute,
+            weekday=spec.weekday if spec.cadence == "weekly" else None,
+            monthday=spec.monthday if spec.cadence == "monthly" else None,
+        ),
+        nl=False,
+    )
+
+
 def _refuse_unresolved(path: Path) -> Path:
     from portable_context.bundle import refuse_symlinks
 
@@ -718,11 +758,11 @@ def sync(ctx: click.Context, instance_path: str | None, no_commit: bool, project
 @sync.command("schedule")
 @click.argument("cadence", required=False, default=None)
 @click.option("--path", "instance_path", type=click.Path(), default=None)
-@click.option("--hour", type=int, default=None, help="0-23 (default 7).")
-@click.option("--minute", type=int, default=None, help="0-59 (default 17).")
-@click.option("--weekday", default=None, help="For weekly cadence (default mon).")
-@click.option("--monthday", type=int, default=None, help="For monthly cadence, 1-28 (default 1).")
-@click.option("--timezone", "tz_name", default=None, help="IANA timezone (default UTC).")
+@click.option("--hour", type=int, default=None, help="0-23 for daily/weekly/monthly (default 7). Refused with cron:.")
+@click.option("--minute", type=int, default=None, help="0-59 for named cadences (default 17). Refused with cron:.")
+@click.option("--weekday", default=None, help="For weekly cadence (default mon). Refused with cron:.")
+@click.option("--monthday", type=int, default=None, help="For monthly cadence, 1-28 (default 1). Refused with cron:.")
+@click.option("--timezone", "tz_name", default=None, help="IANA timezone for named cadences (default UTC). cron: is always UTC.")
 @click.option("--dry-run", is_flag=True, help="Print the UTC cron and local examples; do not write.")
 @click.option("--check", "check_only", is_flag=True, help="Fail if the workflow cron does not match context.yaml.")
 def sync_schedule(
@@ -741,9 +781,6 @@ def sync_schedule(
         ConfigError,
         apply_schedule_updates,
         check_workflow_matches_config,
-        format_crontab,
-        format_launchd_plist,
-        load_instance_config,
     )
 
     root = _sync_root(instance_path)
@@ -761,7 +798,7 @@ def sync_schedule(
             cron = check_workflow_matches_config(root)
             click.echo(f"schedule ok: GitHub UTC cron {cron!r}")
             return
-        cfg, utc_cron, local_cron = apply_schedule_updates(
+        cfg, utc_cron, _local_cron = apply_schedule_updates(
             root,
             cadence=cadence,
             hour=hour,
@@ -775,45 +812,33 @@ def sync_schedule(
         raise click.ClickException(str(exc)) from exc
     spec = cfg.sync_schedule
     click.echo(f"cadence: {spec.cadence}" + (f" ({spec.cron_expr})" if spec.cron_expr else ""))
-    click.echo(f"timezone: {spec.timezone}")
+    if spec.cadence == "cron":
+        click.echo("timezone: UTC (cron: expressions are always UTC and written verbatim)")
+    else:
+        click.echo(f"timezone: {spec.timezone}")
     click.echo(f"GitHub Actions UTC cron: {utc_cron}")
     click.echo(
-        "GitHub cron is UTC (converted at generation time). DST changes in "
+        "GitHub cron is UTC. Named cadences convert hour/timezone at generation time; "
+        "cron: expressions are copied verbatim. DST changes in "
         f"{spec.timezone} are not auto-updated until you re-run this command. "
         "GitHub scheduled workflows can be delayed."
     )
     if dry_run:
         click.echo("dry-run: context.yaml and workflow not written")
     home = "$HOME/.portable-context"
-    click.echo("local crontab (clock in the configured timezone):")
-    click.echo(f"  {format_crontab(local_cron, f'pctx sync --path {home}')}")
+    _echo_schedule_examples(
+        spec=spec,
+        command=f"pctx sync --path {home}",
+        label="com.pctx.sync",
+        args=["/usr/bin/env", "pctx", "sync", "--path", str(root)],
+    )
     src = cfg.sources_schedule
-    click.echo("sources crontab (not installed automatically):")
-    click.echo(
-        f"  {format_crontab(src.local_cron(), f'pctx sources run --path {home}')}"
-    )
-    click.echo("launchd snippet (local clock, not written):")
-    click.echo(
-        format_launchd_plist(
-            label="com.pctx.sync",
-            args=["/usr/bin/env", "pctx", "sync", "--path", str(root)],
-            hour=spec.hour,
-            minute=spec.minute,
-            weekday=spec.weekday if spec.cadence == "weekly" else None,
-            monthday=spec.monthday if spec.cadence == "monthly" else None,
-        ),
-        nl=False,
-    )
-    click.echo(
-        format_launchd_plist(
-            label="com.pctx.sources",
-            args=["/usr/bin/env", "pctx", "sources", "run", "--path", str(root)],
-            hour=src.hour,
-            minute=src.minute,
-            weekday=src.weekday if src.cadence == "weekly" else None,
-            monthday=src.monthday if src.cadence == "monthly" else None,
-        ),
-        nl=False,
+    click.echo("sources (not installed automatically):")
+    _echo_schedule_examples(
+        spec=src,
+        command=f"pctx sources run --path {home}",
+        label="com.pctx.sources",
+        args=["/usr/bin/env", "pctx", "sources", "run", "--path", str(root)],
     )
 
 
@@ -918,19 +943,14 @@ def sources_schedule(
     dry_run: bool,
 ) -> None:
     """Set sources.cadence in context.yaml and print crontab / launchd examples. Never writes a crontab."""
-    from portable_context.config import (
-        ConfigError,
-        apply_sources_schedule_updates,
-        format_crontab,
-        format_launchd_plist,
-    )
+    from portable_context.config import ConfigError, apply_sources_schedule_updates
 
     root = _instance_path(Path(instance_path) if instance_path else None)
     try:
         from portable_context.bundle import refuse_symlinks
 
         refuse_symlinks(root)
-        cfg, local_cron = apply_sources_schedule_updates(
+        cfg, _local_cron = apply_sources_schedule_updates(
             root,
             cadence=cadence,
             hour=hour,
@@ -945,16 +965,11 @@ def sources_schedule(
     spec = cfg.sources_schedule
     if dry_run:
         click.echo("dry-run: context.yaml not written")
-    click.echo(f"sources cadence: {spec.cadence} timezone={spec.timezone}")
-    click.echo(format_crontab(local_cron, f"pctx sources run --path {root}"))
-    click.echo(
-        format_launchd_plist(
-            label="com.pctx.sources",
-            args=["/usr/bin/env", "pctx", "sources", "run", "--path", str(root)],
-            hour=spec.hour,
-            minute=spec.minute,
-            weekday=spec.weekday if spec.cadence == "weekly" else None,
-            monthday=spec.monthday if spec.cadence == "monthly" else None,
-        ),
-        nl=False,
+    tz_note = "UTC (verbatim)" if spec.cadence == "cron" else spec.timezone
+    click.echo(f"sources cadence: {spec.cadence} timezone={tz_note}")
+    _echo_schedule_examples(
+        spec=spec,
+        command=f"pctx sources run --path {root}",
+        label="com.pctx.sources",
+        args=["/usr/bin/env", "pctx", "sources", "run", "--path", str(root)],
     )

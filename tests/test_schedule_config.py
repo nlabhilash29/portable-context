@@ -13,10 +13,14 @@ from click.testing import CliRunner
 from portable_context.cli import main
 from portable_context.config import (
     ConfigError,
+    ScheduleSpec,
     apply_schedule_updates,
     check_workflow_matches_config,
+    convert_named_schedule,
     cron_to_utc,
+    launchd_from_cron_expr,
     load_instance_config,
+    named_schedule_utc_variants,
     parse_cadence,
     prune_inbox,
     rewrite_workflow_cron,
@@ -286,3 +290,172 @@ def test_readme_customize_and_fixed_list() -> None:
     assert "No ChatGPT connector" in readme
     assert "contents: write" in readme
     assert "scheduled sync" in readme.lower() or "Scheduled sync" in readme
+    assert "written verbatim" in readme
+    assert "cursor only" in readme.lower() or "cursor` enabled" in readme
+
+
+def test_monthly_utc_date_boundary_refused() -> None:
+    auckland = ScheduleSpec(
+        cadence="monthly", hour=7, minute=17, monthday=1, timezone="Pacific/Auckland"
+    )
+    with pytest.raises(ConfigError, match="midnight|every month"):
+        convert_named_schedule(auckland, at=datetime(2026, 1, 15, 12, tzinfo=ZoneInfo("UTC")))
+    ny = ScheduleSpec(
+        cadence="monthly", hour=23, minute=17, monthday=28, timezone="America/New_York"
+    )
+    with pytest.raises(ConfigError, match="midnight|every month"):
+        convert_named_schedule(ny, at=datetime(2026, 1, 15, 12, tzinfo=ZoneInfo("UTC")))
+
+
+def test_weekly_shifts_weekday_across_midnight() -> None:
+    spec = ScheduleSpec(
+        cadence="weekly", hour=0, minute=17, weekday="mon", timezone="Pacific/Auckland"
+    )
+    cron = convert_named_schedule(spec, at=datetime(2026, 1, 15, 12, tzinfo=ZoneInfo("UTC")))
+    assert cron == "17 11 * * 0"
+
+
+def test_cron_cadence_written_verbatim_never_converted(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    expr = "0 12 15 * 1"
+    runner = CliRunner()
+    result = runner.invoke(main, ["sync", "schedule", f"cron:{expr}", "--path", str(root)])
+    assert result.exit_code == 0, result.output
+    assert expr in (root / ".github" / "workflows" / "pctx-sync.yml").read_text(encoding="utf-8")
+    data = yaml.safe_load((root / "context.yaml").read_text(encoding="utf-8"))
+    assert data["sync"]["cadence"] == f"cron:{expr}"
+    assert "CRON_TZ=UTC" in result.output
+    assert "launchd: use the crontab line" in result.output
+    with_tz = runner.invoke(
+        main,
+        ["sync", "schedule", f"cron:{expr}", "--timezone", "America/New_York", "--path", str(root)],
+    )
+    assert with_tz.exit_code != 0
+    assert "verbatim" in with_tz.output.lower() or "UTC" in with_tz.output
+    with_hour = runner.invoke(
+        main, ["sync", "schedule", f"cron:{expr}", "--hour", "9", "--path", str(root)]
+    )
+    assert with_hour.exit_code != 0
+    check = runner.invoke(main, ["sync", "schedule", "--check", "--path", str(root)])
+    assert check.exit_code == 0, check.output
+    mappable = runner.invoke(main, ["sync", "schedule", "cron:0 12 * * *", "--path", str(root)])
+    assert mappable.exit_code == 0, mappable.output
+    assert "StartCalendarInterval" in mappable.output
+    assert launchd_from_cron_expr("0 12 15 * 1", label="x", args=["pctx"]) is None
+    assert launchd_from_cron_expr("0 12 * * *", label="x", args=["pctx"]) is not None
+
+
+def test_check_accepts_dst_offsets_this_and_next_year(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    wf = root / ".github" / "workflows" / "pctx-sync.yml"
+    apply_schedule_updates(root, hour=7, minute=17, timezone="America/New_York")
+    for expr in ("17 12 * * *", "17 11 * * *"):
+        rewrite_workflow_cron(wf, expr)
+        assert check_workflow_matches_config(root) == expr
+    apply_schedule_updates(root, hour=7, minute=17, timezone="Europe/London")
+    for expr in ("17 7 * * *", "17 6 * * *"):
+        rewrite_workflow_cron(wf, expr)
+        assert check_workflow_matches_config(root) == expr
+    apply_schedule_updates(root, hour=7, minute=17, timezone="Asia/Kolkata")
+    rewrite_workflow_cron(wf, "47 1 * * *")
+    assert check_workflow_matches_config(root) == "47 1 * * *"
+    variants = named_schedule_utc_variants(
+        ScheduleSpec(cadence="daily", hour=7, minute=17, timezone="Asia/Kolkata")
+    )
+    assert variants == {"47 1 * * *"}
+    rewrite_workflow_cron(wf, "17 7 * * *")
+    with pytest.raises(ConfigError, match="does not match"):
+        check_workflow_matches_config(root)
+
+
+def test_workflow_cron_must_be_quoted_on_one_line(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    wf = root / ".github" / "workflows" / "pctx-sync.yml"
+    original = wf.read_text(encoding="utf-8")
+    wf.write_text(original.replace('- cron: "17 7 * * *"', "- cron: |\n        17 7 * * *"), encoding="utf-8")
+    with pytest.raises(ConfigError, match="exactly one"):
+        apply_schedule_updates(root, cadence="daily")
+    wf.write_text(original.replace('- cron: "17 7 * * *"', "- cron:\n        '17 7 * * *'"), encoding="utf-8")
+    with pytest.raises(ConfigError, match="exactly one"):
+        check_workflow_matches_config(root)
+    wf.write_text(original.replace('- cron: "17 7 * * *"', "- cron: 17 7 * * *"), encoding="utf-8")
+    with pytest.raises(ConfigError, match="exactly one"):
+        rewrite_workflow_cron(wf, "0 8 * * *")
+
+
+def test_schedule_preserves_yaml_comments(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    path = root / "context.yaml"
+    text = path.read_text(encoding="utf-8")
+    text = text.replace("privacy:", "# keep-me-please\nprivacy:")
+    path.write_text(text, encoding="utf-8")
+    apply_schedule_updates(root, cadence="weekly", hour=9)
+    after = path.read_text(encoding="utf-8")
+    assert "# keep-me-please" in after
+    data = yaml.safe_load(after)
+    assert data["sync"]["cadence"] == "weekly"
+    assert data["sync"]["hour"] == 9
+    prefix, rest = after.split("\nsync:\n", 1)
+    _sync_block, rest_after = rest.split("\nsources:\n", 1)
+    flow = (
+        prefix
+        + "\nsync: {cadence: daily, hour: 7, minute: 17, weekday: mon, "
+        + "monthday: 1, timezone: UTC, auto_approve: false, dedupe_min_chars: 40}\n"
+        + "sources:\n"
+        + rest_after
+    )
+    path.write_text(flow, encoding="utf-8")
+    with pytest.raises(ConfigError, match="unusual layout"):
+        apply_schedule_updates(root, cadence="weekly")
+
+
+def test_compile_budgets_refuse_zero_float_bool(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    path = root / "context.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["compile"]["core_max_bytes"] = 0
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match=">= 256"):
+        load_instance_config(root)
+    data["compile"]["core_max_bytes"] = -5
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match=">= 256"):
+        load_instance_config(root)
+    data["compile"]["core_max_bytes"] = 1.5
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match="float"):
+        load_instance_config(root)
+    data["compile"]["core_max_bytes"] = True
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match="boolean"):
+        load_instance_config(root)
+    data["compile"]["core_max_bytes"] = 24000
+    data["compile"]["core_max_lines"] = 0
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match=">= 10"):
+        load_instance_config(root)
+
+
+def test_auto_approve_must_be_yaml_boolean(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    path = root / "context.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["sync"]["auto_approve"] = "true"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match="YAML boolean"):
+        load_instance_config(root)
+
+
+def test_default_harnesses_cursor_only(tmp_path: Path) -> None:
+    root = _inst(tmp_path)
+    assert load_instance_config(root).harnesses == ["cursor"]
+    runner = CliRunner()
+    home = tmp_path / "home"
+    result = runner.invoke(
+        main, ["install", "--path", str(root), "--dry-run", "--home", str(home)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "CLAUDE.md" not in result.output
+    from portable_context.pull import enabled_harnesses
+
+    assert enabled_harnesses(root, None) == ["cursor"]

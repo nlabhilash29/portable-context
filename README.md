@@ -266,32 +266,32 @@ and the matching GitHub UTC cron. Unknown keys/values fail closed.
 
 | Key | Default | Allowed | Example |
 | --- | --- | --- | --- |
-| `sync.cadence` | `daily` | `daily` \| `weekly` \| `monthly` \| `cron:<5-field>` | `weekly` |
-| `sync.hour` | `7` | 0–23 | `9` |
-| `sync.minute` | `17` | 0–59 | `30` |
-| `sync.weekday` | `mon` | `sun`–`sat` (weekly) | `fri` |
-| `sync.monthday` | `1` | 1–28 (monthly) | `15` |
-| `sync.timezone` | `UTC` | IANA name | `America/New_York` |
-| `sync.auto_approve` | `false` | `true` \| `false` | `false` |
+| `sync.cadence` | `daily` | `daily` \| `weekly` \| `monthly` \| `cron:<5-field UTC>` | `weekly` |
+| `sync.hour` | `7` | 0–23 (named cadences only; refused with `cron:`) | `9` |
+| `sync.minute` | `17` | 0–59 (named cadences only) | `30` |
+| `sync.weekday` | `mon` | `sun`–`sat` (weekly; named cadences only) | `fri` |
+| `sync.monthday` | `1` | 1–28 (monthly; named cadences only) | `15` |
+| `sync.timezone` | `UTC` | IANA name (named cadences only; `cron:` is always UTC) | `America/New_York` |
+| `sync.auto_approve` | `false` | YAML boolean `true` \| `false` (quoted `"true"` is refused) | `false` |
 | `sync.dedupe_min_chars` | `40` | integer ≥ 1 | `80` |
 | `sources.cadence` | `daily` | same vocabulary as `sync.cadence` | `daily` |
 | `sources.hour` / `.minute` / `.weekday` / `.monthday` / `.timezone` | `7` / `20` / `mon` / `1` / `UTC` | same ranges as `sync.*` | `--minute 20` |
-| `harnesses` | `claude-code` + `cursor` enabled | mapping `{name: {enabled, scope}}` or a list of names | `[cursor, claude-code]` |
+| `harnesses` | `cursor` enabled (`claude-code` off) | mapping `{name: {enabled, scope}}` or a list of names | `[cursor, claude-code]` |
 | `default_harness` | `cursor` | known harness name | `claude-code` |
 | `import.max_total_bytes` | `2GiB` | integer bytes or `KiB`/`MiB`/`GiB`; CLI `--max-size` overrides | `1GiB` |
 | `import.max_member_bytes` | `512MiB` | integer bytes or `KiB`/`MiB`/`GiB` | `256MiB` |
 | `inbox.retention_days` | `null` (keep forever) | `null` or 0–3650; prunes **applied** + **rejected** only | `90` |
-| `compile.core_max_bytes` | `24000` | integer | `32000` |
-| `compile.core_max_lines` | `180` | integer | `220` |
-| `compile.chatgpt_max_chars` | `4900` | integer | `4900` |
-| `compile.chatgpt_project_max_chars` | `8000` | integer | `8000` |
-| `compile.context_max_bytes` / `knowledge_max_bytes` / `export_max_bytes` / `agents_max_bytes` | `24000` / `48000` / `65536` / `32768` | integer; instance default for new bundle budgets | `48000` |
+| `compile.core_max_bytes` | `24000` | integer ≥ 256 (floats/booleans/negatives refused) | `32000` |
+| `compile.core_max_lines` | `180` | integer ≥ 10 | `220` |
+| `compile.chatgpt_max_chars` | `4900` | integer ≥ 256 | `4900` |
+| `compile.chatgpt_project_max_chars` | `8000` | integer ≥ 256 | `8000` |
+| `compile.context_max_bytes` / `knowledge_max_bytes` / `export_max_bytes` / `agents_max_bytes` | `24000` / `48000` / `65536` / `32768` | integer ≥ 256; instance default for new bundle budgets | `48000` |
 | `privacy.deny_patterns_extra` | `[]` | list of regex strings (adds detectors) | `['\\bleak\\b']` |
 | `scan.extra_patterns` | `[]` | list of regex strings (adds detectors) | `['\\binternal-id\\b']` |
 | `scan.strict` | omit / `true` | `true` only (`false` is refused) | `true` |
 | `providers.*` | see template | known providers; secrets stay in env | `openai.model: gpt-6-luna` |
 
-`pctx sync schedule --check` (also in test CI and at the start of the scheduled workflow) fails if `.github/workflows/pctx-sync.yml` cron drifts from `sync.*`. GitHub cron is UTC, converted at generation time. DST in `sync.timezone` is **not** auto-updated until you re-run `pctx sync schedule`. GitHub scheduled workflows can be delayed. Cadence more frequent than hourly is refused.
+`pctx sync schedule --check` (also in test CI and at the start of the scheduled workflow) fails if `.github/workflows/pctx-sync.yml` cron drifts from `sync.*`. GitHub cron is UTC. Named cadences convert `hour`/`timezone` at generation time; `cron:<expr>` is **always UTC and written verbatim** (`--hour` / `--timezone` with `cron:` is refused). DST in `sync.timezone` is **not** auto-updated until you re-run `pctx sync schedule`; `--check` accepts any UTC offset that zone uses in the current or next year so a winter-generated cron still matches in summer. Monthly schedules that convert across a UTC date boundary are refused (no day 29–31). The workflow cron line must be exactly `- cron: '<expr>'` (or double quotes) on one line. GitHub scheduled workflows can be delayed. Cadence more frequent than hourly is refused. `pctx install` with no `--harness` installs **cursor only**, matching main, unless `harnesses` in `context.yaml` enables more.
 
 **Deliberately fixed** (not knobs — privacy and product invariants):
 

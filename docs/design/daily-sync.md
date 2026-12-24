@@ -40,9 +40,11 @@ Template workflow: `templates/instance/.github/workflows/pctx-sync.yml`
 Override in instance `context.yaml` (`sync.cadence`, `sync.hour`, `sync.timezone`, …)
 and run `pctx sync schedule` to rewrite **only** the `- cron:` line.
 `pctx sync schedule --check` fails if the workflow drifts from the config.
-Permissions: `contents: write` only. GitHub cron is UTC (converted at generation
-time from `sync.timezone`). DST is not auto-updated; GitHub schedules can be delayed.
-Cadence more frequent than hourly is refused.
+Permissions: `contents: write` only. GitHub cron is UTC. Named cadences convert
+from `sync.timezone` at generation time; `cron:` expressions are UTC and written
+verbatim. DST is not auto-updated (`--check` accepts any offset the zone uses
+this or next year). Monthly conversion across a UTC date boundary is refused.
+GitHub schedules can be delayed. Cadence more frequent than hourly is refused.
 
 `pctx sync`:
 
@@ -143,9 +145,14 @@ The CLI never writes launchd plists or crontab entries.
 
 Cadence is **daily by default**, but forkers change it in instance `context.yaml`
 without editing Python. `pctx sync schedule <cadence> --hour --timezone …`
-rewrites **only** the workflow `- cron:` line (GitHub UTC, converted from
-`sync.timezone` at generation time). DST is not auto-updated; GitHub can delay
-scheduled jobs. `pctx sync schedule --check` is merge-blocking drift detection.
+rewrites **only** the workflow `- cron: '<expr>'` line (quoted, one line). Named
+cadences convert from `sync.timezone` to GitHub UTC at generation time; `cron:`
+is always UTC and copied verbatim (`--timezone` is refused with `cron:`). DST is
+not auto-updated (`--check` accepts any offset the zone uses this or next year).
+Monthly schedules that would land on a different UTC date are refused. GitHub can
+delay scheduled jobs. `pctx sync schedule --check` is merge-blocking drift
+detection. `pctx install` with no `--harness` installs cursor only unless
+`harnesses` is configured.
 
 Full key table: [README Customize](../../README.md#customize).
 

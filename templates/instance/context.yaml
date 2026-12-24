@@ -52,7 +52,7 @@ inbox:
 scan:
   extra_patterns: []
 harnesses:
-  claude-code: { enabled: true, scope: user }
+  claude-code: { enabled: false, scope: user }
   cursor: { enabled: true, scope: user }
   codex: { enabled: false, scope: user }
   gemini: { enabled: false }
