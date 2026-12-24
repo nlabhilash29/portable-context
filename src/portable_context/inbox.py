@@ -172,40 +172,43 @@ def _find_by_id(instance_root: Path, ident: str) -> Path | None:
     return None
 
 
-def _concept_bundle_owner(instance_root: Path, path: Path) -> str | None:
-    """Owning bundle of one on-disk concept, or None when it is shared.
+HIDDEN_MOVE_MSG = (
+    "refusing to apply: hidden concept cannot be moved; propose a new concept instead"
+)
+MOVE_BUNDLE_MSG = (
+    "supersede cannot move content between bundles; propose a new concept instead"
+)
 
-    Path under ``projects/<dir>/`` wins (invalid folder names included).
-    Else the ``project:`` field, including invalid-slug tags as a hidden
-    owner. Else shared.
-    """
-    from portable_context.bundle import owning_project_slug
+
+def _concept_owner(instance_root: Path, path: Path):
+    """Same owner classifier as ``load_concepts`` visibility."""
+    from portable_context.bundle import owner_of
 
     meta, _ = split_frontmatter(path.read_text(encoding="utf-8"))
-    return owning_project_slug(instance_root, path, meta)
+    return owner_of(instance_root, path, meta)
 
 
-def _require_single_supersede_owner(
-    instance_root: Path, old_ids: list[str]
-) -> tuple[bool, str | None]:
-    """Return ``(found, owner)`` for every superseded concept that exists.
+def _require_single_supersede_owner(instance_root: Path, old_ids: list[str]):
+    """Return the single owner of every found superseded concept, or None.
 
-    ``owner`` is ``None`` when the single owner is shared. Missing ids are
-    skipped. Mixed owners are a move between bundles.
+    Missing ids are skipped. HIDDEN owners are refused. Mixed owners are a
+    move between bundles.
     """
-    owners: set[str | None] = set()
+    from portable_context.bundle import ConceptOwner, OwnerKind
+
+    owners: set[ConceptOwner] = set()
     for old_id in old_ids:
         path = _find_by_id(instance_root, old_id)
         if path is None:
             continue
-        owners.add(_concept_bundle_owner(instance_root, path))
+        owners.add(_concept_owner(instance_root, path))
+    if any(owner.kind is OwnerKind.HIDDEN for owner in owners):
+        raise ValueError(HIDDEN_MOVE_MSG)
     if len(owners) > 1:
-        raise ValueError(
-            "supersede cannot move content between bundles; propose a new concept instead"
-        )
+        raise ValueError(MOVE_BUNDLE_MSG)
     if not owners:
-        return False, None
-    return True, next(iter(owners))
+        return None
+    return next(iter(owners))
 
 
 PRESERVE_ON_UPDATE = ("created_at", "generated", "verified", "privacy", "core")
@@ -273,37 +276,38 @@ def apply_proposal(
         from portable_context.bundle import require_listable_project
 
         require_listable_project(instance_root, tagged)
-    if updating and existing is not None and tagged:
-        from portable_context.bundle import project_slug_for
+    if updating and existing is not None:
+        from portable_context.bundle import OwnerKind
 
-        old_meta, _old_body = split_frontmatter(existing.read_text(encoding="utf-8"))
-        existing_bundle = project_slug_for(instance_root, existing)
-        existing_tag = str(old_meta.get("project") or "").strip()
-        if existing_bundle is not None and tagged != existing_bundle:
-            raise ValueError(
-                f"refusing to change bundle for {ident!r} from {existing_bundle!r} "
-                f"to {tagged!r}; propose a new concept instead"
-            )
-        if existing_bundle is None and tagged != existing_tag:
-            raise ValueError(
-                f"refusing to change bundle for {ident!r}; propose a new concept instead"
-            )
-        if existing_tag and tagged != existing_tag:
-            raise ValueError(
-                f"refusing to change bundle for {ident!r}; propose a new concept instead"
-            )
+        existing_owner = _concept_owner(instance_root, existing)
+        if existing_owner.kind is OwnerKind.HIDDEN:
+            dest_would_move = bool(tagged)
+            if dest_would_move:
+                raise ValueError(HIDDEN_MOVE_MSG)
+        elif tagged:
+            if existing_owner.kind is OwnerKind.SHARED:
+                raise ValueError(
+                    f"refusing to change bundle for {ident!r}; propose a new concept instead"
+                )
+            if (
+                existing_owner.kind is OwnerKind.BUNDLE
+                and tagged != existing_owner.slug
+            ):
+                raise ValueError(
+                    f"refusing to change bundle for {ident!r} from {existing_owner.slug!r} "
+                    f"to {tagged!r}; propose a new concept instead"
+                )
     if action == "supersede":
+        from portable_context.bundle import OwnerKind
+
         old_ids = [str(x) for x in (meta.get("supersedes") or [])]
-        found, owner = _require_single_supersede_owner(instance_root, old_ids)
-        if found:
+        owner = _require_single_supersede_owner(instance_root, old_ids)
+        if owner is not None:
             if tagged:
-                if tagged != owner:
-                    raise ValueError(
-                        "supersede cannot move content between bundles; "
-                        "propose a new concept instead"
-                    )
-            elif owner is not None:
-                meta["project"] = owner
+                if owner.kind is not OwnerKind.BUNDLE or tagged != owner.slug:
+                    raise ValueError(MOVE_BUNDLE_MSG)
+            elif owner.kind is OwnerKind.BUNDLE and owner.slug:
+                meta["project"] = owner.slug
     concept_meta = _concept_meta(meta, update=updating)
     today = datetime.now(timezone.utc).date().isoformat()
     concept_meta["updated_at"] = today

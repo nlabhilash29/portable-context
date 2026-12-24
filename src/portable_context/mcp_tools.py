@@ -8,14 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from portable_context.bundle import (
+    OwnerKind,
     is_denied_slug,
     is_exportable,
     is_path_ignored,
-    is_valid_folder_slug,
     knowledge_index,
     list_project_slugs,
     load_manifest,
-    owning_project_slug,
+    owner_of,
     project_slug_for,
     refuse_symlinks,
     render_bundle_markdown,
@@ -101,14 +101,14 @@ def _allowed_slugs(
 
 
 def _concept_visible(root: Path, concept: Concept, allowed: set[str] | None) -> bool:
-    slug = owning_project_slug(root, concept.path, concept.meta)
-    if slug is None:
+    owner = owner_of(root, concept.path, concept.meta)
+    if owner.kind is OwnerKind.HIDDEN:
+        return False
+    if owner.kind is OwnerKind.SHARED:
         return True
-    if not is_valid_folder_slug(slug):
+    if allowed is None or not owner.slug:
         return False
-    if allowed is None:
-        return False
-    return slug in allowed
+    return owner.slug in allowed
 
 
 def _instance_root(instance_root: Path) -> Path:

@@ -147,14 +147,20 @@ def pull(
         for path in written:
             click.echo(f"  {path}")
         return
-    root, written = pull_instance(
-        repo=repo,
-        instance_path=Path(instance_path) if instance_path else None,
-        home=Path(home) if home else None,
-        harnesses=list(harnesses) or None,
-        dry_run=dry_run,
-        skip_install=skip_install,
-    )
+    try:
+        gated_path = (
+            _instance_path(Path(instance_path)) if instance_path else None
+        )
+        root, written = pull_instance(
+            repo=repo,
+            instance_path=gated_path,
+            home=Path(home) if home else None,
+            harnesses=list(harnesses) or None,
+            dry_run=dry_run,
+            skip_install=skip_install,
+        )
+    except (BundleError, SystemExit) as exc:
+        raise click.ClickException(str(exc)) from exc
     click.echo(f"instance: {root}")
     prefix = "DRY-RUN would write:" if dry_run else "wrote:"
     click.echo(prefix)
@@ -471,7 +477,7 @@ def hook_enqueue_cmd(harness: str, instance_path: str | None) -> None:
     try:
         dest = hook_enqueue(
             harness=harness,
-            instance_path=Path(instance_path) if instance_path else None,
+            instance_path=_instance_path(Path(instance_path)) if instance_path else None,
         )
     except BundleError as exc:
         raise click.ClickException(str(exc)) from exc

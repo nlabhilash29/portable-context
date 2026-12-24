@@ -162,14 +162,13 @@ def is_inside(path: Path, root: Path) -> bool:
 def load_concepts(root: Path) -> list[Concept]:
     root = Path(root).expanduser().resolve()
     from portable_context.bundle import (
+        OwnerKind,
         bundle_is_ignored,
         bundle_is_safe,
         has_symlink_ancestor,
         is_denied_slug,
-        is_loose_project_file,
         is_path_ignored,
-        is_valid_folder_slug,
-        owning_project_slug,
+        owner_of,
         project_slug_for,
     )
 
@@ -198,13 +197,11 @@ def load_concepts(root: Path) -> list[Concept]:
                 file=sys.stderr,
             )
             continue
-        if is_loose_project_file(root, resolved):
-            continue
         if is_path_ignored(root, resolved):
             continue
-        slug = project_slug_for(root, resolved)
-        if slug and not is_valid_folder_slug(slug):
+        if owner_of(root, resolved).kind is OwnerKind.HIDDEN:
             continue
+        slug = project_slug_for(root, resolved)
         if slug and is_denied_slug(root, slug):
             continue
         if slug and not bundle_is_safe(root, slug):
@@ -212,15 +209,19 @@ def load_concepts(root: Path) -> list[Concept]:
         concept = parse_concept(path, strict=True)
         if not concept:
             continue
-        slug = owning_project_slug(root, resolved, concept.meta)
-        if slug and not is_valid_folder_slug(slug):
+        owner = owner_of(root, resolved, concept.meta)
+        if owner.kind is OwnerKind.HIDDEN:
             continue
-        if slug and is_denied_slug(root, slug):
-            continue
-        if slug and bundle_is_ignored(root, slug):
-            continue
-        if slug and not bundle_is_safe(root, slug):
-            continue
+        if owner.kind is OwnerKind.BUNDLE:
+            slug = owner.slug
+            if not slug:
+                continue
+            if is_denied_slug(root, slug):
+                continue
+            if slug and bundle_is_ignored(root, slug):
+                continue
+            if not bundle_is_safe(root, slug):
+                continue
         concepts.append(concept)
     return concepts
 

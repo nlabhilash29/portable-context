@@ -138,7 +138,11 @@ def pull(
     skip_install: bool = False,
 ) -> tuple[Path, list[Path]]:
     if instance_path:
-        root = Path(instance_path).expanduser().resolve()
+        from portable_context.bundle import refuse_symlinks
+
+        raw = Path(instance_path).expanduser()
+        refuse_symlinks(raw)
+        root = raw.resolve()
         if not root.is_dir():
             raise SystemExit(f"instance path not found: {root}")
     else:

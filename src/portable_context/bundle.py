@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -352,6 +353,42 @@ def owning_project_slug(
         return slug
     tagged = str((meta or {}).get("project") or "").strip()
     return tagged or None
+
+
+class OwnerKind(str, Enum):
+    SHARED = "shared"
+    BUNDLE = "bundle"
+    HIDDEN = "hidden"
+
+
+@dataclass(frozen=True)
+class ConceptOwner:
+    kind: OwnerKind
+    slug: str | None = None
+
+
+def owner_of(
+    root: Path, path: Path, frontmatter: dict[str, Any] | None = None
+) -> ConceptOwner:
+    """Visibility and inbox owner: SHARED, BUNDLE ``<slug>``, or HIDDEN.
+
+    HIDDEN covers loose ``projects/*.md`` (except ``_index.md``), anything
+    under an invalid-slug ``projects/<dir>/``, and an invalid-slug
+    ``project:`` tag. Path bundle wins over a tag.
+    """
+    if is_loose_project_file(root, path):
+        return ConceptOwner(OwnerKind.HIDDEN)
+    slug = project_slug_for(root, path)
+    if slug:
+        if not is_valid_folder_slug(slug):
+            return ConceptOwner(OwnerKind.HIDDEN)
+        return ConceptOwner(OwnerKind.BUNDLE, slug)
+    tagged = str((frontmatter or {}).get("project") or "").strip()
+    if not tagged:
+        return ConceptOwner(OwnerKind.SHARED)
+    if not is_valid_folder_slug(tagged):
+        return ConceptOwner(OwnerKind.HIDDEN)
+    return ConceptOwner(OwnerKind.BUNDLE, tagged)
 
 
 def invalid_project_folders(root: Path) -> list[Path]:
