@@ -117,7 +117,7 @@ def build_server(
     ) -> str:
         """Write a scanned inbox proposal tagged with project. Never applies or edits concepts."""
         dest = mcp_tools.propose_update(
-            root, type=type, id=id, title=title, body=body, project=project
+            root, type=type, id=id, title=title, body=body, project=project, http=http
         )
         return _checked(root, "propose_update", str(dest))
 

@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from portable_context.bundle import (
-    BundleError,
     OwnerKind,
     is_denied_slug,
     is_exportable,
@@ -20,7 +19,6 @@ from portable_context.bundle import (
     project_slug_for,
     refuse_symlinks,
     render_bundle_markdown,
-    require_listable_project,
     restriction_of,
     safe_read_bundle_file,
     visible_attach,
@@ -310,6 +308,11 @@ def read_note(
     raise FileNotFoundError(f"no note with permalink {token!r}")
 
 
+def _visible_project_slugs(root: Path, *, http: bool = False) -> list[str]:
+    """Same slugs ``list_projects`` would return for this transport."""
+    return [row["slug"] for row in list_projects(root, http=http)]
+
+
 def propose_update(
     instance_root: Path,
     *,
@@ -319,20 +322,17 @@ def propose_update(
     body: str,
     harness: str = "mcp",
     project: str | None = None,
+    http: bool = False,
 ) -> Path:
     """Write a schema-valid inbox proposal. Secrets/PII are redacted at write. Never applies."""
     root = _instance_root(instance_root)
     if project:
-        if is_denied_slug(root, project):
-            raise PermissionError(f"project {project!r} is denied")
-        try:
-            require_listable_project(root, project)
-        except BundleError as exc:
-            visible = list_project_slugs(root)
+        visible = _visible_project_slugs(root, http=http)
+        if project not in visible:
             listing = ", ".join(visible) if visible else "(none)"
             raise FileNotFoundError(
                 f"unknown project {project!r}; valid slugs: {listing}"
-            ) from exc
+            )
     meta = {
         "action": "add",
         "harness": harness or "mcp",

@@ -249,6 +249,12 @@ def scan(root: str | None, public: bool) -> None:
 @click.option("--path", "instance_path", type=click.Path(), default=None)
 @click.option("--force", is_flag=True, help="Overwrite an existing bundle directory.")
 @click.option("--dry-run", is_flag=True, help="Print planned bundles and scanner findings; do not write.")
+@click.option(
+    "--max-size",
+    type=int,
+    default=None,
+    help="Max total uncompressed bytes for an export zip (default 2GiB; 512MiB per member).",
+)
 def import_cmd(
     source: str,
     slug: str | None,
@@ -256,6 +262,7 @@ def import_cmd(
     instance_path: str | None,
     force: bool,
     dry_run: bool,
+    max_size: int | None,
 ) -> None:
     """Turn a folder tree or a Claude/ChatGPT export zip into project bundles. Scans first."""
     from portable_context.scan import load_extra_patterns
@@ -268,7 +275,9 @@ def import_cmd(
         if src_path.is_file():
             from portable_context.exportzip import format_export_plan, import_export_zip
 
-            plan = import_export_zip(root, src_path, dry_run=dry_run, force=force)
+            plan = import_export_zip(
+                root, src_path, dry_run=dry_run, force=force, max_size=max_size
+            )
             click.echo(format_export_plan(plan), nl=False)
             if dry_run:
                 click.echo("dry-run: no files written")

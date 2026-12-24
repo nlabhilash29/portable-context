@@ -10,7 +10,7 @@ from click.testing import CliRunner
 
 from portable_context.cli import main
 from portable_context.mcp_server import asgi_app, build_server, require_http_token
-from portable_context.mcp_tools import list_projects, search_context
+from portable_context.mcp_tools import INSTANCE_ONLY_HTTP_ENV, list_projects, search_context
 
 mcp = pytest.importorskip("mcp")
 starlette = pytest.importorskip("starlette")
@@ -203,3 +203,100 @@ def test_http_refuses_instance_only_by_default(jordan) -> None:
             id=7,
         )
         assert "PrivateLabMarker" not in str(atlas)
+
+
+def _propose_args(project: str, ident: str) -> dict[str, str]:
+    return {
+        "type": "lesson",
+        "id": ident,
+        "title": "HTTP propose",
+        "body": "We decided HTTP propose_update hides non-listable slugs.",
+        "project": project,
+    }
+
+
+def test_http_propose_update_refuses_hidden_slugs_as_unknown(jordan) -> None:
+    from tests.test_project_bundles import _write_project
+
+    cfg = jordan / "context.yaml"
+    text = cfg.read_text(encoding="utf-8")
+    cfg.write_text(text.replace("deny_projects: []", "deny_projects: [hidden-x]"), encoding="utf-8")
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    _write_project(jordan, "hidden-x", privacy="public_ok", body="HiddenXMarker")
+    _write_project(jordan, "ghost", privacy="public_ok", body="GhostMarker")
+    (jordan / ".pctxignore").write_text("projects/ghost\n", encoding="utf-8")
+
+    http_slugs = [row["slug"] for row in list_projects(jordan, http=True)]
+    assert "atlas" in http_slugs
+    assert "private-lab" not in http_slugs
+    assert "hidden-x" not in http_slugs
+    assert "ghost" not in http_slugs
+
+    with _client(jordan) as client:
+        _session(client)
+
+        def call(project: str, ident: str, rpc_id: int) -> str:
+            result = _rpc(
+                client,
+                "tools/call",
+                {"name": "propose_update", "arguments": _propose_args(project, ident)},
+                id=rpc_id,
+            )
+            return str(result)
+
+        missing = call("not-a-real-bundle", "lesson.http-rpc-missing", 20)
+        hidden_lab = call("private-lab", "lesson.http-rpc-lab", 21)
+        denied = call("hidden-x", "lesson.http-rpc-denied", 22)
+        ignored = call("ghost", "lesson.http-rpc-ghost", 23)
+        for blob, slug in (
+            (missing, "not-a-real-bundle"),
+            (hidden_lab, "private-lab"),
+            (denied, "hidden-x"),
+            (ignored, "ghost"),
+        ):
+            low = blob.lower()
+            assert "unknown project" in low
+            assert "valid slugs:" in low
+            assert "instance_only" not in low
+            assert "denied" not in low
+            assert slug in low
+            listing = blob.split("valid slugs:", 1)[1]
+            assert "private-lab" not in listing
+            assert "hidden-x" not in listing
+            assert "ghost" not in listing
+            assert "atlas" in listing.lower() or "atlas" in listing
+            assert "isError" in blob or "error" in low
+
+    inbox_text = "\n".join(p.read_text(encoding="utf-8") for p in (jordan / "inbox").glob("*.md"))
+    for ident in (
+        "lesson.http-rpc-missing",
+        "lesson.http-rpc-lab",
+        "lesson.http-rpc-denied",
+        "lesson.http-rpc-ghost",
+    ):
+        assert ident not in inbox_text
+
+
+def test_http_propose_update_env_allows_instance_only(
+    jordan, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.test_project_bundles import _write_project
+
+    monkeypatch.setenv(INSTANCE_ONLY_HTTP_ENV, "1")
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    with _client(jordan) as client:
+        _session(client)
+        result = _rpc(
+            client,
+            "tools/call",
+            {
+                "name": "propose_update",
+                "arguments": _propose_args("private-lab", "lesson.http-rpc-env-lab"),
+            },
+            id=24,
+        )
+        if isinstance(result, dict) and (result.get("isError") or result.get("error")):
+            raise AssertionError(result)
+    inbox_text = "\n".join(p.read_text(encoding="utf-8") for p in (jordan / "inbox").glob("*.md"))
+    assert "lesson.http-rpc-env-lab" in inbox_text
+    assert "project: private-lab" in inbox_text

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import stat
 import tempfile
 import zipfile
 from dataclasses import dataclass, field
@@ -31,6 +32,13 @@ SPLIT_EXPORT_MSG = (
     "not supported yet. Flatten the export so conversations.json sits at the "
     "top level of a single zip, then retry."
 )
+
+# Uncompressed caps. ``--max-size`` overrides the total; per-member is min(512 MiB, total).
+DEFAULT_MAX_TOTAL = 2 * 1024 * 1024 * 1024
+DEFAULT_MAX_MEMBER = 512 * 1024 * 1024
+_EXTRACT_CHUNK = 1024 * 1024
+_S_IFMT = 0o170000
+_S_IFLNK = 0o120000
 
 
 class ExportError(BundleError):
@@ -59,6 +67,57 @@ class ExportPlan:
     skipped_findings: list[str] = field(default_factory=list)
 
 
+def _zip_unix_mode(info: zipfile.ZipInfo) -> int:
+    return (info.external_attr >> 16) & 0xFFFF
+
+
+def is_zip_symlink(info: zipfile.ZipInfo) -> bool:
+    """True when ZipInfo.external_attr encodes a Unix symlink (S_IFLNK)."""
+    mode = _zip_unix_mode(info)
+    return stat.S_ISLNK(mode) or (mode & _S_IFMT) == _S_IFLNK
+
+
+def _is_zip_dir(info: zipfile.ZipInfo) -> bool:
+    name = info.filename.replace("\\", "/")
+    return info.is_dir() or name.endswith("/")
+
+
+def _resolved_max_sizes(
+    max_size: int | None,
+    max_member_size: int | None,
+) -> tuple[int, int]:
+    total = DEFAULT_MAX_TOTAL if max_size is None else int(max_size)
+    member = DEFAULT_MAX_MEMBER if max_member_size is None else int(max_member_size)
+    if total < 0 or member < 0:
+        raise ExportError("uncompressed size cap must be non-negative")
+    return total, min(member, total)
+
+
+def _check_declared_sizes(
+    members: list[zipfile.ZipInfo],
+    *,
+    max_total: int,
+    max_member: int,
+) -> None:
+    total = 0
+    for info in members:
+        if _is_zip_dir(info):
+            continue
+        size = int(info.file_size)
+        if size < 0:
+            raise ExportError(f"zip member {info.filename!r} has negative uncompressed size")
+        if size > max_member:
+            raise ExportError(
+                f"zip member {info.filename!r} uncompressed size {size} exceeds "
+                f"per-member cap of {max_member} bytes"
+            )
+        total += size
+        if total > max_total:
+            raise ExportError(
+                f"zip uncompressed size {total} exceeds cap of {max_total} bytes"
+            )
+
+
 def _safe_zip_members(zf: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
     out: list[zipfile.ZipInfo] = []
     for info in zf.infolist():
@@ -68,15 +127,65 @@ def _safe_zip_members(zf: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
         parts = Path(name).parts
         if ".." in parts:
             raise ExportError(f"refusing zip entry with parent segment: {info.filename!r}")
+        if is_zip_symlink(info):
+            raise ExportError(
+                f"refusing zip entry that is a symbolic link: {info.filename!r}"
+            )
         out.append(info)
     return out
 
 
-def extract_zip(zip_path: Path, dest: Path) -> Path:
+def _member_target(dest: Path, info: zipfile.ZipInfo) -> Path:
+    name = info.filename.replace("\\", "/").lstrip("/")
+    target = dest.joinpath(*Path(name).parts) if name else dest
+    dest_res = dest.resolve()
+    try:
+        target.resolve().relative_to(dest_res)
+    except ValueError as exc:
+        raise ExportError(f"refusing zip entry outside destination: {info.filename!r}") from exc
+    return target
+
+
+def extract_zip(
+    zip_path: Path,
+    dest: Path,
+    *,
+    max_size: int | None = None,
+    max_member_size: int | None = None,
+) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(zip_path) as zf:
-        for info in _safe_zip_members(zf):
-            zf.extract(info, dest)
+    empty_start = not any(dest.iterdir())
+    max_total, max_member = _resolved_max_sizes(max_size, max_member_size)
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            members = _safe_zip_members(zf)
+            _check_declared_sizes(members, max_total=max_total, max_member=max_member)
+            total = 0
+            for info in members:
+                target = _member_target(dest, info)
+                if _is_zip_dir(info):
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                member_got = 0
+                with zf.open(info, "r") as src, target.open("wb") as out:
+                    while True:
+                        chunk = src.read(_EXTRACT_CHUNK)
+                        if not chunk:
+                            break
+                        member_got += len(chunk)
+                        total += len(chunk)
+                        if member_got > max_member or total > max_total:
+                            raise ExportError(
+                                f"zip uncompressed size exceeds cap "
+                                f"({max_total} bytes total, {max_member} per member) "
+                                f"while extracting {info.filename!r}"
+                            )
+                        out.write(chunk)
+    except Exception:
+        if empty_start:
+            shutil.rmtree(dest, ignore_errors=True)
+        raise
     # Some exports nest a single top-level folder.
     children = [p for p in dest.iterdir() if not p.name.startswith(".")]
     if len(children) == 1 and children[0].is_dir():
@@ -363,6 +472,8 @@ def import_export_zip(
     *,
     dry_run: bool = False,
     force: bool = False,
+    max_size: int | None = None,
+    max_member_size: int | None = None,
 ) -> ExportPlan:
     """Auto-detect ChatGPT or Claude export. Each group → instance_only bundle."""
     instance_root = Path(instance_root).expanduser()
@@ -379,7 +490,9 @@ def import_export_zip(
     tmp = Path(tempfile.mkdtemp(prefix="pctx-export-"))
     staging_root = Path(tempfile.mkdtemp(prefix="pctx-export-stage-"))
     try:
-        extracted = extract_zip(zip_path, tmp)
+        extracted = extract_zip(
+            zip_path, tmp, max_size=max_size, max_member_size=max_member_size
+        )
         kind = detect_kind(extracted)
         groups = plan_chatgpt(extracted) if kind == KIND_CHATGPT else plan_claude(extracted)
         plan = ExportPlan(kind=kind, groups=groups)

@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import os
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 import yaml
 
@@ -18,6 +19,7 @@ from portable_context.scan import load_extra_patterns, redact, scan_proposal_tex
 from portable_context.schema import validate_frontmatter
 
 SOURCES_FILENAME = "sources.yaml"
+SOURCES_LOCK_FILENAME = "sources.yaml.lock"
 ALLOWED_TOOLS = ("claude-code", "cursor", "codex")
 
 # Default session-store roots. Paths we have not verified on a given OS are marked
@@ -58,6 +60,32 @@ class Candidate:
 
 def sources_path(instance_root: Path) -> Path:
     return Path(instance_root) / SOURCES_FILENAME
+
+
+def sources_lock_path(instance_root: Path) -> Path:
+    return Path(instance_root) / SOURCES_LOCK_FILENAME
+
+
+@contextmanager
+def sources_lock(instance_root: Path) -> Iterator[None]:
+    """Exclusive lock around sources.yaml read-modify-write. No-op without fcntl."""
+    lock_path = sources_lock_path(instance_root)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+    fh = open(lock_path, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        fh.close()
 
 
 def auto_approve_enabled(instance_root: Path) -> bool:
@@ -119,14 +147,15 @@ def source_still_listed(instance_root: Path, ident: str) -> bool:
 
 def merge_entry_progress(instance_root: Path, progress: dict[str, SourceEntry]) -> Path:
     """Persist last_run/seen only for ids still in the file. Never re-add a removed source."""
-    current = load_entries(instance_root)
-    merged: list[SourceEntry] = []
-    for entry in current:
-        if entry.id in progress:
-            merged.append(progress[entry.id])
-        else:
-            merged.append(entry)
-    return save_entries(instance_root, merged)
+    with sources_lock(instance_root):
+        current = load_entries(instance_root)
+        merged: list[SourceEntry] = []
+        for entry in current:
+            if entry.id in progress:
+                merged.append(progress[entry.id])
+            else:
+                merged.append(entry)
+        return save_entries(instance_root, merged)
 
 
 def save_entries(
@@ -315,32 +344,34 @@ def add_source(
     if not raw.exists() or not raw.is_dir():
         raise SourcesError(f"source root is not a directory: {raw}")
     resolved = raw.resolve()
-    entries = load_entries(instance_root)
-    ident = (ident or _entry_id(tool, resolved, project)).strip()
-    for existing in entries:
-        if existing.id == ident:
-            raise SourcesError(f"source id {ident!r} already exists")
-        if Path(existing.root).expanduser().resolve() == resolved and existing.project == project:
-            return existing
-    entry = SourceEntry(id=ident, tool=tool, root=str(resolved), project=project)
-    entries.append(entry)
-    save_entries(instance_root, entries)
-    return entry
+    with sources_lock(instance_root):
+        entries = load_entries(instance_root)
+        ident = (ident or _entry_id(tool, resolved, project)).strip()
+        for existing in entries:
+            if existing.id == ident:
+                raise SourcesError(f"source id {ident!r} already exists")
+            if Path(existing.root).expanduser().resolve() == resolved and existing.project == project:
+                return existing
+        entry = SourceEntry(id=ident, tool=tool, root=str(resolved), project=project)
+        entries.append(entry)
+        save_entries(instance_root, entries)
+        return entry
 
 
 def remove_source(instance_root: Path, ident: str) -> SourceEntry:
-    entries = load_entries(instance_root)
-    keep: list[SourceEntry] = []
-    removed: SourceEntry | None = None
-    for entry in entries:
-        if entry.id == ident:
-            removed = entry
-        else:
-            keep.append(entry)
-    if removed is None:
-        raise SourcesError(f"no source with id {ident!r}")
-    save_entries(instance_root, keep)
-    return removed
+    with sources_lock(instance_root):
+        entries = load_entries(instance_root)
+        keep: list[SourceEntry] = []
+        removed: SourceEntry | None = None
+        for entry in entries:
+            if entry.id == ident:
+                removed = entry
+            else:
+                keep.append(entry)
+        if removed is None:
+            raise SourcesError(f"no source with id {ident!r}")
+        save_entries(instance_root, keep)
+        return removed
 
 
 def _coerce_text(obj: Any) -> str:

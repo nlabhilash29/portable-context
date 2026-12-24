@@ -387,6 +387,11 @@ def test_init_substitutes_sync_workflow_ref(tmp_path: Path) -> None:
     assert "sources.yaml" in ignore
 
 
+def test_jordan_gitignore_sources_yaml() -> None:
+    ignore = Path("examples/jordan-vale/.gitignore").read_text(encoding="utf-8")
+    assert "sources.yaml" in ignore
+
+
 def test_docs_no_chatgpt_connector() -> None:
     connectors = Path("docs/connectors.md").read_text(encoding="utf-8")
     readme = Path("README.md").read_text(encoding="utf-8")

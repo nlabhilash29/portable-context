@@ -10,7 +10,15 @@ from click.testing import CliRunner
 
 from portable_context.cli import main
 from portable_context.compile import compile_instance
-from portable_context.mcp_tools import get_core, propose_update, read_note, search_context
+from portable_context.mcp_tools import (
+    INSTANCE_ONLY_HTTP_ENV,
+    get_core,
+    list_projects,
+    propose_update,
+    read_note,
+    search_context,
+)
+from tests.test_project_bundles import _write_project
 
 
 def test_get_core_compiles_when_stale(jordan: Path) -> None:
@@ -70,6 +78,16 @@ def test_propose_update_writes_inbox_only(jordan: Path) -> None:
     assert not (jordan / "lessons" / "lesson.mcp-note.md").exists()
 
 
+def _unknown_listing(root: Path, slug: str, *, http: bool) -> str:
+    visible = [row["slug"] for row in list_projects(root, http=http)]
+    listing = ", ".join(visible) if visible else "(none)"
+    return f"unknown project {slug!r}; valid slugs: {listing}"
+
+
+def _inbox_mentions(jordan: Path, needle: str) -> bool:
+    return any(needle in p.read_text(encoding="utf-8") for p in (jordan / "inbox").glob("*.md"))
+
+
 def test_propose_update_refuses_unknown_project(jordan: Path) -> None:
     with pytest.raises(FileNotFoundError, match="unknown project") as excinfo:
         propose_update(
@@ -81,11 +99,164 @@ def test_propose_update_refuses_unknown_project(jordan: Path) -> None:
             project="not-a-real-bundle",
         )
     msg = str(excinfo.value)
+    assert msg == _unknown_listing(jordan, "not-a-real-bundle", http=False)
     assert "valid slugs:" in msg
     assert "atlas" in msg
     assert "onboarding" in msg
-    for path in (jordan / "inbox").glob("*.md"):
-        assert "lesson.no-such-bundle" not in path.read_text(encoding="utf-8")
+    assert not _inbox_mentions(jordan, "lesson.no-such-bundle")
+
+
+def test_propose_update_http_unknown_list_matches_list_projects(jordan: Path) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    local_slugs = [row["slug"] for row in list_projects(jordan, http=False)]
+    http_slugs = [row["slug"] for row in list_projects(jordan, http=True)]
+    assert "private-lab" in local_slugs
+    assert "private-lab" not in http_slugs
+    with pytest.raises(FileNotFoundError) as excinfo:
+        propose_update(
+            jordan,
+            type="lesson",
+            id="lesson.http-unknown-list",
+            title="No such",
+            body="We decided the HTTP unknown-slug list matches list_projects.",
+            project="not-a-real-bundle",
+            http=True,
+        )
+    msg = str(excinfo.value)
+    assert msg == _unknown_listing(jordan, "not-a-real-bundle", http=True)
+    assert "private-lab" not in msg
+    assert "atlas" in msg
+    assert not _inbox_mentions(jordan, "lesson.http-unknown-list")
+
+
+def test_propose_update_http_refuses_instance_only_as_unknown(jordan: Path) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    with pytest.raises(FileNotFoundError) as hidden:
+        propose_update(
+            jordan,
+            type="lesson",
+            id="lesson.http-hidden-lab",
+            title="Hidden",
+            body="We decided HTTP MCP must not confirm instance_only slugs.",
+            project="private-lab",
+            http=True,
+        )
+    with pytest.raises(FileNotFoundError) as missing:
+        propose_update(
+            jordan,
+            type="lesson",
+            id="lesson.http-missing-lab",
+            title="Missing",
+            body="We decided a missing slug uses the same unknown-project error.",
+            project="not-a-real-bundle",
+            http=True,
+        )
+    hidden_msg = str(hidden.value)
+    missing_msg = str(missing.value)
+    assert hidden_msg.split(";", 1)[1] == missing_msg.split(";", 1)[1]
+    assert hidden_msg == _unknown_listing(jordan, "private-lab", http=True)
+    assert "instance_only" not in hidden_msg
+    assert "denied" not in hidden_msg.lower()
+    assert not _inbox_mentions(jordan, "lesson.http-hidden-lab")
+
+
+def test_propose_update_http_env_allows_instance_only(
+    jordan: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(INSTANCE_ONLY_HTTP_ENV, "1")
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    dest = propose_update(
+        jordan,
+        type="lesson",
+        id="lesson.http-env-lab",
+        title="Allowed",
+        body="We decided HTTP MCP can serve instance_only when the env is set.",
+        project="private-lab",
+        http=True,
+    )
+    assert dest.is_file()
+    assert "project: private-lab" in dest.read_text(encoding="utf-8")
+
+
+def test_propose_update_local_allows_instance_only(jordan: Path) -> None:
+    _write_project(jordan, "private-lab", privacy="instance_only", body="PrivateLabMarker")
+    dest = propose_update(
+        jordan,
+        type="lesson",
+        id="lesson.local-lab",
+        title="Local lab",
+        body="We decided local stdio MCP still allows instance_only slugs.",
+        project="private-lab",
+        http=False,
+    )
+    assert dest.is_file()
+    assert "project: private-lab" in dest.read_text(encoding="utf-8")
+
+
+def test_propose_update_always_refuses_denied_as_unknown(jordan: Path) -> None:
+    cfg = jordan / "context.yaml"
+    text = cfg.read_text(encoding="utf-8")
+    cfg.write_text(text.replace("deny_projects: []", "deny_projects: [hidden-x]"), encoding="utf-8")
+    _write_project(jordan, "hidden-x", privacy="public_ok", body="HiddenXMarker")
+    for http_flag, ident in ((False, "lesson.denied-local"), (True, "lesson.denied-http")):
+        with pytest.raises(FileNotFoundError) as hidden:
+            propose_update(
+                jordan,
+                type="lesson",
+                id=ident,
+                title="Denied",
+                body="We decided denied slugs use the generic unknown-project error.",
+                project="hidden-x",
+                http=http_flag,
+            )
+        with pytest.raises(FileNotFoundError) as missing:
+            propose_update(
+                jordan,
+                type="lesson",
+                id=f"{ident}-missing",
+                title="Missing",
+                body="We decided a missing slug matches the denied-slug error listing.",
+                project="not-a-real-bundle",
+                http=http_flag,
+            )
+        hidden_msg = str(hidden.value)
+        assert hidden_msg.split(";", 1)[1] == str(missing.value).split(";", 1)[1]
+        assert hidden_msg == _unknown_listing(jordan, "hidden-x", http=http_flag)
+        assert "denied" not in hidden_msg.lower()
+        assert "hidden-x" not in hidden_msg.split(";", 1)[1]
+        assert not _inbox_mentions(jordan, ident)
+
+
+def test_propose_update_always_refuses_pctxignore_as_unknown(jordan: Path) -> None:
+    _write_project(jordan, "ghost", privacy="public_ok", body="GhostMarker")
+    (jordan / ".pctxignore").write_text("projects/ghost\n", encoding="utf-8")
+    for http_flag, ident in ((False, "lesson.ghost-local"), (True, "lesson.ghost-http")):
+        with pytest.raises(FileNotFoundError) as hidden:
+            propose_update(
+                jordan,
+                type="lesson",
+                id=ident,
+                title="Ghost",
+                body="We decided .pctxignore-hidden slugs use the generic unknown-project error.",
+                project="ghost",
+                http=http_flag,
+            )
+        with pytest.raises(FileNotFoundError) as missing:
+            propose_update(
+                jordan,
+                type="lesson",
+                id=f"{ident}-missing",
+                title="Missing",
+                body="We decided a missing slug matches the ignored-slug error listing.",
+                project="not-a-real-bundle",
+                http=http_flag,
+            )
+        hidden_msg = str(hidden.value)
+        assert hidden_msg.split(";", 1)[1] == str(missing.value).split(";", 1)[1]
+        assert hidden_msg == _unknown_listing(jordan, "ghost", http=http_flag)
+        listing = hidden_msg.split(";", 1)[1]
+        assert "ghost" not in listing
+        assert not _inbox_mentions(jordan, ident)
 
 
 def test_propose_update_redacts_scan_findings(jordan: Path) -> None:

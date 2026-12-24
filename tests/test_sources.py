@@ -12,12 +12,14 @@ from click.testing import CliRunner
 from portable_context.cli import main
 from portable_context.concept import split_frontmatter
 from portable_context.sources import (
+    SourceEntry,
     SourcesError,
     add_source,
     assert_path_allowed,
     auto_approve_enabled,
     detect_candidates,
     load_entries,
+    merge_entry_progress,
     read_source_text,
     remove_source,
     run_sources,
@@ -148,6 +150,85 @@ def test_remove_during_run_does_not_readd(
     inbox_text = "\n".join(p.read_text(encoding="utf-8") for p in (jordan / "inbox").glob("*.md"))
     assert MID_RUN_SECOND not in inbox_text
     assert calls["n"] == 1
+
+
+def test_concurrent_remove_wins_over_merge(jordan: Path, tmp_path: Path) -> None:
+    """File lock around sources.yaml RMW: a stale merge cannot resurrect a removed id."""
+    import threading
+
+    root = tmp_path / "sessions"
+    root.mkdir()
+    (root / "a.jsonl").write_text(
+        _session_jsonl("We decided concurrent source removal always wins."),
+        encoding="utf-8",
+    )
+    for i in range(16):
+        ident = f"race-{i}"
+        entry = add_source(jordan, tool="codex", root=root, project="atlas", ident=ident)
+        stale = {
+            ident: SourceEntry(
+                id=entry.id,
+                tool=entry.tool,
+                root=entry.root,
+                project=entry.project,
+                last_run="2099-01-01T00:00:00Z",
+                seen=["a.jsonl"],
+            )
+        }
+        barrier = threading.Barrier(2)
+        errors: list[BaseException] = []
+
+        def rem() -> None:
+            try:
+                barrier.wait(timeout=5)
+                remove_source(jordan, ident)
+            except BaseException as exc:  # noqa: BLE001 — collect for the parent thread
+                errors.append(exc)
+
+        def mer() -> None:
+            try:
+                barrier.wait(timeout=5)
+                merge_entry_progress(jordan, stale)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=rem), threading.Thread(target=mer)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+        assert not errors
+        assert ident not in {e.id for e in load_entries(jordan)}
+        yaml_text = (
+            (jordan / "sources.yaml").read_text(encoding="utf-8")
+            if (jordan / "sources.yaml").is_file()
+            else ""
+        )
+        assert ident not in yaml_text
+
+
+def test_remove_then_stale_merge_does_not_resurrect(jordan: Path, tmp_path: Path) -> None:
+    root = tmp_path / "sessions"
+    root.mkdir()
+    (root / "a.jsonl").write_text(
+        _session_jsonl("We decided a removed source stays gone after a stale merge."),
+        encoding="utf-8",
+    )
+    entry = add_source(jordan, tool="codex", root=root, project="atlas", ident="stale-merge")
+    stale = {
+        entry.id: SourceEntry(
+            id=entry.id,
+            tool=entry.tool,
+            root=entry.root,
+            project=entry.project,
+            last_run="2099-01-01T00:00:00Z",
+            seen=["a.jsonl"],
+        )
+    }
+    remove_source(jordan, entry.id)
+    merge_entry_progress(jordan, stale)
+    assert "stale-merge" not in {e.id for e in load_entries(jordan)}
 
 
 def test_sources_run_pending_not_auto_approved(jordan: Path, tmp_path: Path) -> None:

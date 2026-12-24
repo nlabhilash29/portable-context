@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import stat
 import zipfile
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from portable_context.exportzip import (
     KIND_CLAUDE,
     SPLIT_EXPORT_MSG,
     ExportError,
+    extract_zip,
     import_export_zip,
 )
 
@@ -210,3 +212,72 @@ def test_import_idempotent(jordan: Path, tmp_path: Path) -> None:
     second = import_export_zip(jordan, zpath)
     assert second.written == []
     assert second.skipped_existing
+
+
+def _symlink_dir_zip(path: Path, extra: dict[str, str] | None = None) -> Path:
+    with zipfile.ZipFile(path, "w") as zf:
+        info = zipfile.ZipInfo("linkdir/")
+        info.create_system = 3
+        info.external_attr = (stat.S_IFLNK | 0o755) << 16
+        zf.writestr(info, b"/tmp/outside")
+        for name, body in (extra or {}).items():
+            zf.writestr(name, body)
+    return path
+
+
+def test_symlink_directory_entry_refused_cleanly(jordan: Path, tmp_path: Path) -> None:
+    zpath = _symlink_dir_zip(
+        tmp_path / "sym.zip",
+        {"conversations.json": chatgpt_export_json()},
+    )
+    before = {p.name for p in (jordan / "projects").iterdir() if p.is_dir()}
+    dest = tmp_path / "extracted"
+    dest.mkdir()
+    with pytest.raises(ExportError, match="symbolic link") as excinfo:
+        extract_zip(zpath, dest)
+    assert "linkdir" in str(excinfo.value)
+    assert "NotADirectoryError" not in str(excinfo.value)
+    leftover = [p for p in dest.rglob("*") if p.exists()] if dest.exists() else []
+    assert leftover == []
+    with pytest.raises(ExportError, match="symbolic link"):
+        import_export_zip(jordan, zpath)
+    after = {p.name for p in (jordan / "projects").iterdir() if p.is_dir()}
+    assert after == before
+    runner = CliRunner()
+    result = runner.invoke(main, ["import", "--from", str(zpath), "--path", str(jordan)])
+    assert result.exit_code != 0
+    combined = result.output + (result.stderr or "")
+    assert "symbolic link" in combined.lower() or "symlink" in combined.lower()
+    assert "NotADirectoryError" not in combined
+    assert {p.name for p in (jordan / "projects").iterdir() if p.is_dir()} == before
+
+
+def test_uncompressed_size_cap_declared_and_cli(jordan: Path, tmp_path: Path) -> None:
+    body = chatgpt_export_json()
+    assert len(body.encode("utf-8")) > 64
+    zpath = _zip(tmp_path / "big.zip", {"conversations.json": body})
+    before = {p.name for p in (jordan / "projects").iterdir() if p.is_dir()}
+    dest = tmp_path / "extracted-cap"
+    dest.mkdir()
+    with pytest.raises(ExportError, match="exceeds"):
+        extract_zip(zpath, dest, max_size=64)
+    leftover = list(dest.iterdir()) if dest.exists() else []
+    assert leftover == []
+    with pytest.raises(ExportError, match="exceeds"):
+        import_export_zip(jordan, zpath, max_size=64)
+    assert {p.name for p in (jordan / "projects").iterdir() if p.is_dir()} == before
+    with pytest.raises(ExportError, match="per-member"):
+        import_export_zip(jordan, zpath, max_size=10**12, max_member_size=64)
+    assert {p.name for p in (jordan / "projects").iterdir() if p.is_dir()} == before
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        ["import", "--from", str(zpath), "--path", str(jordan), "--max-size", "64"],
+    )
+    assert result.exit_code != 0
+    combined = result.output + (result.stderr or "")
+    assert "exceeds" in combined.lower() or "cap" in combined.lower()
+    assert {p.name for p in (jordan / "projects").iterdir() if p.is_dir()} == before
+    # Default caps still accept a tiny synthetic export.
+    plan = import_export_zip(jordan, zpath)
+    assert plan.written
