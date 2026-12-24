@@ -67,6 +67,11 @@ def distill_path(
     model: str | None = None,
     base_url: str | None = None,
 ) -> list[Path]:
+    from portable_context.bundle import refuse_symlinks
+
+    instance_root = Path(instance_root).expanduser()
+    refuse_symlinks(instance_root)
+    instance_root = instance_root.resolve()
     transcripts = Path(transcripts).expanduser()
     files: list[Path]
     if transcripts.is_dir():

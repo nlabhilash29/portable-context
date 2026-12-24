@@ -1,0 +1,10 @@
+slug: atlas
+title: Atlas
+privacy: public_ok
+source: {}
+attach: []
+budgets:
+  context_max_bytes: 24000
+  knowledge_max_bytes: 48000
+  export_max_bytes: 65536
+  agents_max_bytes: 32768

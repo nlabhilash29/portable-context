@@ -1,9 +1,22 @@
 # Fork and go
 
-This repository is the **framework** (schema, CLI, skills, scanners). Your
-facts live in a **separate private instance**.
+This repository is the **framework** (schema, CLI, skills, scanners). It is a
+GitHub **template** with **zero personal data**. Your facts live in a
+**separate private instance**.
 
-Do **not** template-fork this repo and fill `examples/` with real data.
+Do **not** put real profile data into a copy of this repo. Use **Use this
+template**, then `pctx init`.
+
+## Use this template
+
+1. Open [Use this template](https://github.com/nlabhilash29/portable-context/generate).
+2. Create your copy of the **framework** (public or private). Still no personal files.
+3. Install the CLI from that copy (or from this upstream).
+4. Create your **private instance** (next section).
+
+If GitHub does not show the green **Use this template** button yet, the
+captain still needs to enable Template repository in Settings (the
+integration token used here got `403` on `PATCH is_template=true`).
 
 ## 1. Install the CLI
 
@@ -17,10 +30,23 @@ pipx install .
 ## 2. Create a private instance
 
 ```bash
-pctx init --repo YOU/my-context
+pctx init --github --repo YOU/my-context
 # local files land in ~/.portable-context
-# then: gh repo create YOU/my-context --private --source ~/.portable-context --push
+# --github runs: gh repo create YOU/my-context --private --source ~/.portable-context --push
+# without --github the same gh line is printed for you to run
 ```
+
+Import an existing notes tree (any layout). Dry-run first:
+
+```bash
+pctx import --from ~/notes --dry-run
+pctx import --from ~/notes --map atlas=./work/atlas --map onboarding=./onboard
+pctx import --from ~/personal-os/projects/atlas --slug atlas
+```
+
+Each folder's `context.md`, `README.md`, `CLAUDE.md`, or `AGENTS.md` (first
+match) becomes the bundle context; everything else is `knowledge/`. The
+scanner runs before write and on dry-run.
 
 ## 3. Write a few concepts
 
@@ -36,7 +62,9 @@ pctx install --harness claude-code --harness cursor
 
 ```bash
 export PCTX_REPO=YOU/my-context
-pctx pull
+pctx pull                    # instance sync + global Core install
+pctx pull atlas --dest .     # this workdir: AGENTS.md / CLAUDE.md / uploads
+pctx pull atlas --harness grok --dest ./out   # grok.com Project files (see docs/harnesses.md)
 ```
 
 `pctx pull` uses `gh` or git auth for **private** repos. For GitHub HTTPS it

@@ -245,14 +245,14 @@ def test_supersede_archives_before_write_same_dest(jordan: Path) -> None:
             "type": "project",
             "id": "work.atlas",
             "title": "Work Atlas",
+            "project": "atlas",
             "supersedes": ["project.atlas"],
         },
         body="Replacement atlas body.\n",
         action="supersede",
     )
     dest = apply_proposal(jordan, proposal)
-    assert dest == jordan / "projects" / "work.atlas" / "context.md"
-    assert dest != atlas
+    assert dest == jordan / "projects" / "atlas" / "context.md"
     meta, body = split_frontmatter(dest.read_text(encoding="utf-8"))
     assert meta["id"] == "work.atlas"
     assert "Replacement atlas body" in body
@@ -264,13 +264,14 @@ def test_supersede_archives_before_write_same_dest(jordan: Path) -> None:
 
 
 def test_supersede_refuses_occupied_dest_and_same_id(jordan: Path) -> None:
-    occupied = jordan / "projects" / "work.atlas" / "context.md"
-    occupied.parent.mkdir(parents=True, exist_ok=True)
-    occupied.write_text(
+    lesson = jordan / "projects" / "atlas" / "knowledge" / "lesson.atlas-stay.md"
+    lesson.parent.mkdir(parents=True, exist_ok=True)
+    lesson.write_text(
         "---\n"
-        "type: project\nid: project.other\ntitle: Other\n"
-        "status: active\ncreated_at: 2025-01-01\nprivacy: public_ok\n"
-        "---\nOccupied.\n",
+        "type: lesson\nid: lesson.atlas-stay\ntitle: Stay\n"
+        "permalink: lesson-atlas-stay\nstatus: active\nprivacy: public_ok\n"
+        "generated: false\nverified: true\n"
+        "---\n\nStay in atlas.\n",
         encoding="utf-8",
     )
     proposal = propose(
@@ -279,7 +280,8 @@ def test_supersede_refuses_occupied_dest_and_same_id(jordan: Path) -> None:
             "type": "project",
             "id": "work.atlas",
             "title": "Clash",
-            "supersedes": ["lesson.prototype-before-abstraction"],
+            "project": "atlas",
+            "supersedes": ["lesson.atlas-stay"],
         },
         body="Should not write.\n",
         action="supersede",
@@ -292,6 +294,7 @@ def test_supersede_refuses_occupied_dest_and_same_id(jordan: Path) -> None:
             "type": "project",
             "id": "project.atlas",
             "title": "Same",
+            "project": "atlas",
             "supersedes": ["project.atlas"],
         },
         body="Loop.\n",

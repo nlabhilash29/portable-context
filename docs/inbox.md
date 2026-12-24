@@ -12,7 +12,13 @@ Harnesses never commit to `main`. They write **one proposal per file** under
 Required: `type`, `action` (`add` \| `update` \| `supersede`).
 
 Also set: `harness`, `session_id`, concept fields (`id`, `title`, …), `generated`,
-`verified`.
+`verified`. Optional `project:` tags the proposal to a bundle; apply writes
+decisions into `projects/<slug>/decisions/` and every other tagged type into
+`projects/<slug>/knowledge/`. `type: project` **requires** a valid `project:`
+slug matching `^[a-z0-9][a-z0-9_-]{0,63}$`; the folder is that slug, never
+derived from the concept id. Apply refuses if `projects/<slug>/` does not
+already exist — create the bundle first with `pctx import`. Never writes a
+partial bundle.
 
 Body: the concept body that will be stored.
 
@@ -31,12 +37,18 @@ Body: the concept body that will be stored.
 
 ```bash
 pctx inbox propose --type preference --id pref.example --title "…" --harness cursor
+pctx inbox propose --project atlas --type project --id project.atlas --title Atlas --body "…"
 pctx inbox propose --action update --type preference --id pref.example --title "…" --body ""
 pctx inbox propose --action supersede --supersedes pref.old --type preference --id pref.new --title "…"
 pctx inbox list --path ~/.portable-context
 pctx inbox apply inbox/2026-12-20T1400-cursor.md
 pctx inbox apply --all
+pctx inbox import notes/session.txt --project atlas
 ```
+
+`pctx inbox import` is the write-back path when the harness has no MCP
+(`propose_update`). It redacts a pasted or exported conversation summary,
+tags `project:`, and writes **only** `inbox/` — never concept files.
 
 `--action update` with an empty body keeps the existing concept body. `add`
 or `update` for an id that already exists does not write default

@@ -428,6 +428,8 @@ def test_install_help_has_no_project_flag() -> None:
     result = CliRunner().invoke(main, ["install", "--help"])
     assert result.exit_code == 0
     assert "--project" not in result.output
+    assert "--dest" not in result.output
+    assert "user-scope" in result.output.lower() or "rulesync" in result.output.lower()
 
 
 def test_identical_backups_are_pruned(

@@ -54,22 +54,115 @@ Pre-commit only runs after `pre-commit install` and can be skipped with
 `--no-verify`; CI on push/PR is the always-on gate. Review inbox proposals
 before apply. Details: [docs/privacy.md](docs/privacy.md).
 
-## Quickstart
+## Use this template
+
+This public repo is a GitHub **template** with **zero personal data**
+(synthetic `examples/jordan-vale/` only). Do not put your profile here.
+
+1. [Use this template](https://github.com/nlabhilash29/portable-context/generate)
+2. Install the CLI from your copy (or from git, not PyPI):
 
 ```bash
-# from a clone of this repository (not on PyPI):
 pipx install .
-# or: pip install -e ".[dev]"
-# or from git: pip install "portable-context @ git+https://github.com/nlabhilash29/portable-context@v0.1.0"
-
-pctx init --path ~/.portable-context
-# edit profile/working-style.md, then:
-pctx compile --path ~/.portable-context
-pctx install --path ~/.portable-context --harness cursor --dry-run
-pctx scan --public   # this public repo; omit --public on a private instance
-pip install "portable-context[mcp] @ git+https://github.com/nlabhilash29/portable-context@v0.1.0"
-pctx mcp --path ~/.portable-context   # stdio MCP; see docs/mcp.md
+# or: pip install "portable-context @ git+https://github.com/nlabhilash29/portable-context@main"
 ```
+
+3. Create **your** private instance (separate repo):
+
+```bash
+pctx init --github --repo YOU/my-context
+# edit ~/.portable-context/profile/working-style.md
+pctx compile && pctx install --harness cursor --dry-run
+pctx import --from ~/notes --dry-run    # any folder layout; scanner prints first
+# Imported bundles default to privacy: instance_only (not exported).
+# To pull into a dest repo, set privacy: public_ok in projects/<slug>/manifest.yaml
+```
+
+If GitHub still shows **Fork** instead of **Use this template**, enable
+Template repository in the repo Settings (the automation token cannot PATCH
+`is_template`).
+
+## Five-minute harness quickstarts
+
+Synthetic slug: `atlas` from `examples/jordan-vale`. Copy-paste, then swap
+in your instance path. Write-back is MCP `propose_update` when a connector
+is attached; otherwise `pctx inbox import session.txt --project atlas`.
+
+### Claude (Projects + custom connector)
+
+```bash
+pctx pull atlas --path examples/jordan-vale --harness claude-project --dest ./out
+# Paste out/claude-project/atlas/instructions.md into the Claude Project.
+# Upload out/claude-project/atlas/files/
+pip install "portable-context[mcp] @ git+https://github.com/nlabhilash29/portable-context@main"
+# After you deploy YOUR MCP (Render button below): Connectors → Add custom
+# connector → https://YOUR-HOST/mcp → API key header, scheme Bearer.
+# Plan limits: Free = 1 custom connector. HTTPS :443 only.
+```
+
+Docs: [connectors.md](docs/connectors.md), [harnesses.md](docs/harnesses.md).
+
+### ChatGPT (Projects + custom MCP)
+
+```bash
+pctx pull atlas --path examples/jordan-vale --harness chatgpt-project --dest ./out
+# Paste out/chatgpt-project/atlas/instructions.txt into the ChatGPT Project.
+# Upload out/chatgpt-project/atlas/files/  (plan file limits apply)
+```
+
+Custom MCP is a **remote HTTPS URL** (not stdio), Business / Enterprise/Edu
+on web, admin-gated. Auth is **OAuth or none** — a static bearer header may
+not be sent. See [connectors.md](docs/connectors.md).
+
+### Grok (verified only)
+
+```bash
+pctx pull atlas --path examples/jordan-vale --harness grok --dest ./out
+# grok.com Projects: paste out/grok-project/atlas/instructions.md
+# upload out/grok-project/atlas/files/
+```
+
+Verified: [grok.com/project](https://grok.com/project) (“Create custom
+workspaces, upload files for smarter chats”); changelog documents a project
+**instructions** tab and a **file** panel
+([changelog](https://grok.com/product/grok/changelog)). Chat uploads:
+[How do I upload files to Grok?](https://grok.com/help/files-and-data/how-do-i-upload-files-to-grok).
+Custom MCP (separate): [connectors](https://docs.grok.com/grok/connectors) →
+grok.com/connectors → Custom → public `/mcp` URL. Do not claim unpublished
+caps.
+
+### Grok Bot (skills)
+
+```bash
+pctx pull atlas --path examples/jordan-vale --harness grok-bot --dest ./out
+# Copy out/skills/atlas/SKILL.md into the bot shared skills folder
+# (frontmatter name + description). Plugin hooks do not run.
+```
+
+### Cursor / Claude Code (workdir)
+
+```bash
+pctx pull atlas --path examples/jordan-vale --dest .
+# writes AGENTS.md, CLAUDE.md, .cursor/rules/ into THIS repo
+pctx mcp --path examples/jordan-vale   # stdio MCP; see docs/mcp.md
+```
+
+`pctx install` stays **user-global Core only**. Node
+`^22.22.2` + [rulesync](https://github.com/dyoshikawa/rulesync) `@53` for a
+live global install; `--dry-run` lists files without it.
+
+## Deploy your own MCP (Render)
+
+Nothing is shared or hosted by us. One click on **your** Render account.
+Render generates `PCTX_MCP_TOKEN`. You paste **your** private instance
+`owner/name` and a **read-only** GitHub token.
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/nlabhilash29/portable-context)
+
+Do **not** deploy from the maintainers' side without the captain's word.
+Details: [docs/connectors.md](docs/connectors.md). Cloudflare is omitted
+(Containers need a paid Workers plan, wrangler, and a Durable Object wrapper;
+no one-click path).
 
 Try the synthetic example (no account, no keys):
 
@@ -78,10 +171,6 @@ pctx compile --path examples/jordan-vale
 pctx install --path examples/jordan-vale --harness claude-code --harness cursor --dry-run
 pctx inbox apply --path examples/jordan-vale --all   # demo only; copy the tree first
 ```
-
-`pctx install` needs Node `^22.22.2` and [rulesync](https://github.com/dyoshikawa/rulesync)
-(`npx rulesync@53` is enough). `--dry-run` still lists the files it would write
-if rulesync is missing.
 
 ## Two layers
 
@@ -92,23 +181,65 @@ if rulesync is missing.
 
 Do not fork this repo and fill `examples/` with real data. Run `pctx init`.
 
+## Project bundles
+
+The portable unit is a **project folder**, not vendor memory. Core preferences
+stay a thin shared layer. Each project is `projects/<slug>/` (`context.md`,
+optional `knowledge/`, `manifest.yaml`). One command loads named bundles into
+whatever harness you are in this week:
+
+```bash
+pctx pull atlas onboarding --dest .
+# AGENTS.md, CLAUDE.md, .cursor/rules/, render/chatgpt-atlas.txt, …
+pctx pull atlas --harness claude-project --dest ./out
+pctx pull atlas --harness chatgpt-project --dest ./out
+pctx pull atlas --harness grok --dest ./out
+pctx pull atlas --harness grok-bot --dest ./out
+pctx import --from ~/personal-os/projects/atlas --slug atlas
+# default privacy: instance_only. To export: set privacy: public_ok in
+# projects/<slug>/manifest.yaml
+pctx link atlas --into onboarding
+pctx inbox propose --project atlas --type project --id project.atlas --title Atlas
+pctx inbox import session.txt --project atlas
+```
+
+| | Memory | Moves between harnesses? | Native files? | Write-back | Privacy |
+| --- | --- | --- | --- | --- | --- |
+| Mem0 / OpenMemory | Hosted vectors | Their API | No | Automatic recall | Vendor |
+| basic-memory | Local markdown wiki | As files | No CLAUDE.md / AGENTS.md | Direct edits | Filesystem |
+| Claude memory / Projects | Vendor + Project uploads | No | Claude only | Claude's memory | Anthropic |
+| **This** | Git bundles + thin core | `pctx pull <slug>` | Yes, each harness's files | Reviewed inbox, tagged by project | Deterministic scan; `deny_projects` / `.pctxignore` |
+
+Overlap: all four store “what to remember.” basic-memory is the closest
+(markdown on disk; we interop on frontmatter). None of the others compile a
+named folder into AGENTS.md **and** a ChatGPT upload **and** route session
+updates back through a scanned inbox.
+
+See [docs/design/project-bundles.md](docs/design/project-bundles.md).
+
 ## Commands
 
 | Command | LLM? | What it does |
 | --- | --- | --- |
-| `pctx init` | no | Copy `templates/instance` |
-| `pctx pull` | no | Clone/fetch, compile, install |
-| `pctx compile` | no | `CORE.md` + ChatGPT paste file + `.rulesync/` staging |
-| `pctx install` | no | Call **rulesync** to write user-scope harness files |
+| `pctx init` | no | Copy `templates/instance`. `--github` creates a private repo via `gh` |
+| `pctx pull` | no | No args: clone/fetch + global install. With slugs: write those bundles into `--dest`. `--harness` selects cursor / claude-code / claude-project / chatgpt-project / grok / grok-bot |
+| `pctx compile` | no | `CORE.md` + ChatGPT paste + `.rulesync/` |
+| `pctx install` | no | rulesync user-scope Core. Named bundles: `pctx pull <slug> --dest` |
+| `pctx import` | no | Any folder layout → bundles (`README`/`CLAUDE`/`AGENTS`/`context.md`). `--map`, `--dry-run` |
+| `pctx link` | no | Read-only attach of project A onto project B |
 | `pctx scan` | no | Regex + entropy + denylist |
-| `pctx inbox apply` | no | Merge a proposal after schema + secret scan |
+| `pctx inbox apply` | no | Merge a proposal after schema + secret scan. `--project` filters |
+| `pctx inbox import` | no | Redact a conversation summary into `inbox/` only, tagged by project |
 | `pctx distill` | **BYOK** | Transcript → inbox proposals |
-| `pctx mcp` | no | stdio MCP (install the `[mcp]` extra from git) |
+| `pctx mcp` | no | stdio MCP, or `--http` streamable HTTP (install the `[mcp]` extra from git) |
+
+Remote MCP deploy/connect notes: [docs/connectors.md](docs/connectors.md).
+Do not deploy without the captain's word.
 
 See [docs/schema.md](docs/schema.md), [docs/harnesses.md](docs/harnesses.md),
 [docs/inbox.md](docs/inbox.md), [docs/privacy.md](docs/privacy.md),
 [docs/byok.md](docs/byok.md), [docs/fork.md](docs/fork.md),
-[docs/mcp.md](docs/mcp.md).
+[docs/mcp.md](docs/mcp.md), [docs/connectors.md](docs/connectors.md).
 
 ## Concept files
 

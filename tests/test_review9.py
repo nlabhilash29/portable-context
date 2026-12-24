@@ -88,23 +88,30 @@ def test_openai_base_url_scope(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_project_dest_uses_full_id_and_refuses_collision(jordan: Path) -> None:
-    a = destination_for({"type": "project", "id": "proj.acme.web"}, jordan)
-    b = destination_for({"type": "project", "id": "proj.beta.web"}, jordan)
-    assert a != b
-    assert a.as_posix().endswith("projects/proj.acme.web/context.md")
-    assert b.as_posix().endswith("projects/proj.beta.web/context.md")
-    occupied = destination_for({"type": "project", "id": "proj.gamma.web"}, jordan)
-    occupied.parent.mkdir(parents=True, exist_ok=True)
-    occupied.write_text(
-        "---\n"
-        "type: project\nid: proj.other.web\ntitle: Other\n"
-        "status: active\ncreated_at: 2025-01-01\nprivacy: public_ok\n"
-        "---\nOccupied.\n",
-        encoding="utf-8",
+    with pytest.raises(ValueError, match="project:"):
+        destination_for({"type": "project", "id": "proj.acme.web"}, jordan)
+    with pytest.raises(ValueError, match="invalid project slug"):
+        destination_for(
+            {"type": "project", "id": "proj.acme.web", "project": "proj.acme.web"},
+            jordan,
+        )
+    a = destination_for(
+        {"type": "project", "id": "proj.acme.web", "project": "atlas"}, jordan
     )
+    b = destination_for(
+        {"type": "project", "id": "proj.beta.web", "project": "onboarding"}, jordan
+    )
+    assert a != b
+    assert a.as_posix().endswith("projects/atlas/context.md")
+    assert b.as_posix().endswith("projects/onboarding/context.md")
     proposal = propose(
         jordan,
-        meta={"type": "project", "id": "proj.gamma.web", "title": "Gamma"},
+        meta={
+            "type": "project",
+            "id": "proj.gamma.web",
+            "title": "Gamma",
+            "project": "atlas",
+        },
         body="Should not write.\n",
         action="add",
     )
@@ -113,13 +120,24 @@ def test_project_dest_uses_full_id_and_refuses_collision(jordan: Path) -> None:
 
 
 def test_supersede_refuses_existing_id_not_in_supersedes(jordan: Path) -> None:
+    lesson = jordan / "projects" / "atlas" / "knowledge" / "lesson.atlas-stay.md"
+    lesson.parent.mkdir(parents=True, exist_ok=True)
+    lesson.write_text(
+        "---\n"
+        "type: lesson\nid: lesson.atlas-stay\ntitle: Stay\n"
+        "permalink: lesson-atlas-stay\nstatus: active\nprivacy: public_ok\n"
+        "generated: false\nverified: true\n"
+        "---\n\nStay in atlas.\n",
+        encoding="utf-8",
+    )
     proposal = propose(
         jordan,
         meta={
             "type": "project",
             "id": "project.atlas",
             "title": "Clash id",
-            "supersedes": ["lesson.prototype-before-abstraction"],
+            "project": "atlas",
+            "supersedes": ["lesson.atlas-stay"],
         },
         body="Should not write.\n",
         action="supersede",

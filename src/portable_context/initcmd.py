@@ -11,10 +11,11 @@ from portable_context.install_spec import REF_PLACEHOLDER, framework_git_ref
 from portable_context.paths import data_path, default_home
 
 
-def _copy_template(dest: Path) -> None:
+def _copy_template(dest: Path) -> list[str]:
     src = data_path("templates", "instance")
     if not src.is_dir():
         raise FileNotFoundError(f"instance template missing: {src}")
+    written: list[str] = []
     for dirpath, dirnames, filenames in os.walk(src):
         rel_dir = Path(dirpath).relative_to(src)
         target_dir = dest / rel_dir
@@ -25,8 +26,10 @@ def _copy_template(dest: Path) -> None:
             if name == ".gitkeep":
                 if not target.exists():
                     target.write_text("", encoding="utf-8")
-                continue
-            shutil.copy2(path, target)
+            else:
+                shutil.copy2(path, target)
+            written.append(target.relative_to(dest).as_posix())
+    return written
 
 
 def init_instance(
@@ -35,7 +38,11 @@ def init_instance(
     repo: str | None = None,
     force: bool = False,
 ) -> Path:
-    dest = (dest or default_home()).expanduser().resolve()
+    dest = (dest or default_home()).expanduser()
+    from portable_context.bundle import refuse_symlinks
+
+    refuse_symlinks(dest)
+    dest = dest.resolve()
     if dest.exists() and any(dest.iterdir()) and not force:
         raise SystemExit(f"refusing to init into non-empty directory {dest} (pass --force to overwrite template files)")
     dest.mkdir(parents=True, exist_ok=True)
@@ -71,3 +78,87 @@ def init_instance(
         readme.write_text(text, encoding="utf-8")
 
     return dest
+
+
+def _template_rel_paths() -> list[str]:
+    src = data_path("templates", "instance")
+    return sorted(
+        p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file()
+    )
+
+
+def _run_git(path: Path, args: list[str], *, fail: str) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(
+        ["git", "-C", str(path), *args],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout or fail).strip()
+        raise SystemExit(f"{fail}: {err}")
+    return result
+
+
+def _ensure_initial_commit(path: Path) -> None:
+    head = subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    if head.returncode == 0:
+        return
+    from portable_context.scan import scan_tree
+
+    findings = scan_tree(path)
+    if findings:
+        raise SystemExit(
+            "privacy scan failed before initial commit:\n"
+            + "\n".join(f.format() for f in findings)
+        )
+    _run_git(path, ["init"], fail="git init failed")
+    for rel in _template_rel_paths():
+        target = path / rel
+        if target.is_file():
+            _run_git(path, ["add", "--", rel], fail=f"git add failed: {rel}")
+    _run_git(
+        path,
+        [
+            "-c",
+            "user.email=pctx@example.com",
+            "-c",
+            "user.name=portable-context",
+            "commit",
+            "-m",
+            "Initial portable-context instance",
+        ],
+        fail="git commit failed",
+    )
+
+
+def create_private_github_repo(path: Path, repo: str) -> None:
+    """Create a private GitHub repo from the instance via ``gh``. Never used for the public template."""
+    head = subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    if head.returncode == 0:
+        raise SystemExit(
+            "refusing --github: the instance already has git commits. "
+            "Scan history (`pctx scan`) and push by hand."
+        )
+    if shutil.which("gh") is None:
+        raise SystemExit(
+            "gh is not installed. Install GitHub CLI, then: "
+            f"gh repo create {repo} --private --source {path} --push"
+        )
+    _ensure_initial_commit(path)
+    result = subprocess.run(
+        ["gh", "repo", "create", repo, "--private", "--source", str(path), "--push"],
+        cwd=path,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout or "gh repo create failed").strip()
+        raise SystemExit(err)

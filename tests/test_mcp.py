@@ -85,7 +85,7 @@ def test_propose_update_redacts_scan_findings(jordan: Path) -> None:
 
 
 def test_search_and_compile_skip_symlinked_outside_notes(
-    jordan: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    jordan: Path, tmp_path: Path
 ) -> None:
     outside = tmp_path / "outside.md"
     outside.write_text(
@@ -95,11 +95,14 @@ def test_search_and_compile_skip_symlinked_outside_notes(
         encoding="utf-8",
     )
     (jordan / "profile" / "leak.md").symlink_to(outside)
-    core = compile_instance(jordan)["CORE.md"].read_text(encoding="utf-8")
+    from portable_context.bundle import BundleError
+
+    with pytest.raises(BundleError, match="symlink"):
+        compile_instance(jordan)
+    core = (jordan / "CORE.md").read_text(encoding="utf-8") if (jordan / "CORE.md").is_file() else ""
     assert "SymlinkLeakMarker" not in core
-    assert search_context(jordan, "SymlinkLeakMarker") == []
-    err = capsys.readouterr().err
-    assert "skipping concept outside instance" in err
+    with pytest.raises(BundleError, match="symlink"):
+        search_context(jordan, "SymlinkLeakMarker")
 
 
 def test_mcp_command_missing_extra(monkeypatch: pytest.MonkeyPatch, jordan: Path) -> None:
@@ -122,6 +125,9 @@ def test_mcp_command_incompatible_sdk(monkeypatch: pytest.MonkeyPatch, jordan: P
     import sys
     import types
 
+    for name in list(sys.modules):
+        if name == "mcp" or name.startswith("mcp."):
+            sys.modules.pop(name, None)
     monkeypatch.setitem(sys.modules, "mcp", types.ModuleType("mcp"))
     sys.modules.pop("portable_context.mcp_server", None)
     result = CliRunner().invoke(main, ["mcp", "--path", str(jordan)])

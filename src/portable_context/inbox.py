@@ -9,8 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from portable_context.concept import (
+    _safe_id_segment,
     dump_frontmatter,
-    load_concepts,
+    iter_on_disk_concepts,
     parse_concept,
     split_frontmatter,
     destination_for,
@@ -40,6 +41,7 @@ CONCEPT_FIELDS = {
     "core",
     "pin",
     "tags",
+    "project",
 }
 
 
@@ -47,6 +49,60 @@ def inbox_dir(instance_root: Path) -> Path:
     path = instance_root / "inbox"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def import_conversation(
+    instance_root: Path,
+    source: Path,
+    *,
+    project: str,
+    type_name: str = "lesson",
+    ident: str | None = None,
+    title: str | None = None,
+) -> Path:
+    """Redact a pasted/exported conversation summary into ``inbox/`` only.
+
+    Never writes concepts. Tag with ``project:``. Used when the harness has no
+    remote ``propose_update`` (ChatGPT / Grok Projects file uploads).
+    """
+    instance_root = Path(instance_root).expanduser()
+    source = Path(source).expanduser()
+    from portable_context.bundle import is_denied_slug, refuse_symlinks
+
+    refuse_symlinks(instance_root)
+    instance_root = instance_root.resolve()
+    source = source.resolve()
+    if not source.is_file():
+        raise ValueError(f"import source is not a file: {source}")
+
+    slug = (project or "").strip()
+    if not slug:
+        raise ValueError("project is required")
+    if is_denied_slug(instance_root, slug):
+        raise ValueError(f"project {slug!r} is denied (privacy.deny_projects)")
+    body = source.read_text(encoding="utf-8")
+    heading = ""
+    for line in body.splitlines():
+        if line.startswith("# "):
+            heading = line[2:].strip()
+            break
+    stem = _safe_id_segment(source.stem.lower()) or "summary"
+    ident = ident or f"lesson.import-{stem}"
+    title = title or heading or f"Imported {source.name}"
+    meta: dict[str, Any] = {
+        "type": type_name,
+        "id": ident,
+        "title": title,
+        "project": slug,
+        "status": "draft",
+        "privacy": "instance_only",
+        "generated": True,
+        "verified": False,
+    }
+    errors = validate_frontmatter({**meta, "action": "add"}, inbox=True)
+    if errors:
+        raise ValueError("inbox schema validation failed:\n" + "\n".join(errors))
+    return propose(instance_root, meta=meta, body=body, harness="manual", action="add")
 
 
 def propose(
@@ -58,6 +114,11 @@ def propose(
     session_id: str | None = None,
     action: str = "add",
 ) -> Path:
+    from portable_context.bundle import refuse_symlinks
+
+    instance_root = Path(instance_root).expanduser()
+    refuse_symlinks(instance_root)
+    instance_root = instance_root.resolve()
     now = datetime.now(timezone.utc)
     stamp = now.strftime("%Y-%m-%dT%H%M")
     harness = harness or "manual"
@@ -100,10 +161,57 @@ def propose(
 
 
 def _find_by_id(instance_root: Path, ident: str) -> Path | None:
-    for concept in load_concepts(instance_root):
+    """Locate id on disk, including ignored, denied, and invalid-slug bundles.
+
+    Does not serve those files; inbox apply uses this for collisions and
+    supersede targets.
+    """
+    for concept in iter_on_disk_concepts(instance_root):
         if concept.id == ident:
             return concept.path
     return None
+
+
+HIDDEN_MOVE_MSG = (
+    "refusing to apply: hidden concept cannot be moved; propose a new concept instead"
+)
+MOVE_BUNDLE_MSG = (
+    "supersede cannot move content between bundles; propose a new concept instead"
+)
+RESTRICT_MSG = (
+    "refusing to supersede: destination is less restricted than a superseded concept"
+)
+
+
+def _concept_owner(instance_root: Path, path: Path):
+    """Same owner classifier as ``load_concepts`` visibility."""
+    from portable_context.bundle import owner_of
+
+    meta, _ = split_frontmatter(path.read_text(encoding="utf-8"))
+    return owner_of(instance_root, path, meta)
+
+
+def _require_single_supersede_owner(instance_root: Path, old_ids: list[str]):
+    """Return the single owner of every found superseded concept, or None.
+
+    Missing ids are skipped. HIDDEN owners are refused. Mixed owners are a
+    move between bundles.
+    """
+    from portable_context.bundle import ConceptOwner, OwnerKind
+
+    owners: set[ConceptOwner] = set()
+    for old_id in old_ids:
+        path = _find_by_id(instance_root, old_id)
+        if path is None:
+            continue
+        owners.add(_concept_owner(instance_root, path))
+    if any(owner.kind is OwnerKind.HIDDEN for owner in owners):
+        raise ValueError(HIDDEN_MOVE_MSG)
+    if len(owners) > 1:
+        raise ValueError(MOVE_BUNDLE_MSG)
+    if not owners:
+        return None
+    return next(iter(owners))
 
 
 PRESERVE_ON_UPDATE = ("created_at", "generated", "verified", "privacy", "core")
@@ -123,12 +231,36 @@ def _concept_meta(meta: dict[str, Any], *, update: bool = False) -> dict[str, An
     return out
 
 
-def apply_proposal(instance_root: Path, proposal_path: Path) -> Path:
+def apply_proposal(
+    instance_root: Path, proposal_path: Path, *, project: str | None = None
+) -> Path:
+    from portable_context.bundle import refuse_symlinks
+
+    instance_root = Path(instance_root).expanduser()
+    refuse_symlinks(instance_root)
+    instance_root = instance_root.resolve()
     raw = proposal_path.read_text(encoding="utf-8")
     meta, body = split_frontmatter(raw)
     errors = validate_frontmatter(meta, inbox=True)
     if errors:
         raise ValueError("inbox schema validation failed:\n" + "\n".join(errors))
+    tagged = str(meta.get("project") or "").strip()
+    if project:
+        if tagged and tagged != project:
+            raise ValueError(
+                f"proposal project {tagged!r} does not match --project {project!r}"
+            )
+        if not tagged:
+            meta["project"] = project
+            tagged = project
+    if str(meta.get("type") or "") == "project":
+        from portable_context.bundle import SLUG_PATTERN
+
+        if not tagged:
+            raise ValueError(
+                "type: project requires a valid project: slug "
+                f"matching {SLUG_PATTERN}; never derived from id"
+            )
 
     findings = scan_proposal_text(
         raw, origin=proposal_path, extra=load_extra_patterns(instance_root)
@@ -143,6 +275,42 @@ def apply_proposal(instance_root: Path, proposal_path: Path) -> Path:
     ident = str(meta.get("id") or "")
     existing = _find_by_id(instance_root, ident) if ident else None
     updating = action == "update" or (action == "add" and existing is not None)
+    if tagged:
+        from portable_context.bundle import require_listable_project
+
+        require_listable_project(instance_root, tagged)
+    if updating and existing is not None:
+        from portable_context.bundle import OwnerKind
+
+        existing_owner = _concept_owner(instance_root, existing)
+        if existing_owner.kind is OwnerKind.HIDDEN:
+            dest_would_move = bool(tagged)
+            if dest_would_move:
+                raise ValueError(HIDDEN_MOVE_MSG)
+        elif tagged:
+            if existing_owner.kind is OwnerKind.SHARED:
+                raise ValueError(
+                    f"refusing to change bundle for {ident!r}; propose a new concept instead"
+                )
+            if (
+                existing_owner.kind is OwnerKind.BUNDLE
+                and tagged != existing_owner.slug
+            ):
+                raise ValueError(
+                    f"refusing to change bundle for {ident!r} from {existing_owner.slug!r} "
+                    f"to {tagged!r}; propose a new concept instead"
+                )
+    if action == "supersede":
+        from portable_context.bundle import OwnerKind
+
+        old_ids = [str(x) for x in (meta.get("supersedes") or [])]
+        owner = _require_single_supersede_owner(instance_root, old_ids)
+        if owner is not None:
+            if tagged:
+                if owner.kind is not OwnerKind.BUNDLE or tagged != owner.slug:
+                    raise ValueError(MOVE_BUNDLE_MSG)
+            elif owner.kind is OwnerKind.BUNDLE and owner.slug:
+                meta["project"] = owner.slug
     concept_meta = _concept_meta(meta, update=updating)
     today = datetime.now(timezone.utc).date().isoformat()
     concept_meta["updated_at"] = today
@@ -174,8 +342,6 @@ def apply_proposal(instance_root: Path, proposal_path: Path) -> Path:
         return existing
 
     if action == "supersede":
-        dest = destination_for(concept_meta, instance_root)
-        dest.parent.mkdir(parents=True, exist_ok=True)
         old_ids = [str(x) for x in (meta.get("supersedes") or [])]
         if ident and ident in old_ids:
             raise ValueError(
@@ -185,6 +351,7 @@ def apply_proposal(instance_root: Path, proposal_path: Path) -> Path:
             raise ValueError(
                 f"refusing to supersede: new id {ident!r} already exists at {existing}"
             )
+        dest = destination_for(concept_meta, instance_root)
         if dest.exists():
             occupying = parse_concept(dest)
             occ_id = occupying.id if occupying is not None else None
@@ -193,6 +360,20 @@ def apply_proposal(instance_root: Path, proposal_path: Path) -> Path:
                 raise ValueError(
                     f"refusing to supersede: {dest} is occupied by {label}"
                 )
+        from portable_context.bundle import restriction_of
+
+        dest_restriction = restriction_of(instance_root, dest, concept_meta)
+        for old_id in old_ids:
+            old_path = _find_by_id(instance_root, old_id)
+            if old_path is None:
+                continue
+            old_meta, _ = split_frontmatter(old_path.read_text(encoding="utf-8"))
+            src_restriction = restriction_of(instance_root, old_path, old_meta)
+            if src_restriction.blocked or not dest_restriction.at_least_as_restricted_as(
+                src_restriction
+            ):
+                raise ValueError(RESTRICT_MSG)
+        dest.parent.mkdir(parents=True, exist_ok=True)
         archive = instance_root / "archive"
         archive.mkdir(parents=True, exist_ok=True)
         for old_id in old_ids:
@@ -252,7 +433,12 @@ def _inbox_sort_key(path: Path) -> tuple[str, str, int]:
     return (stamp, rest, 0)
 
 
-def list_inbox(instance_root: Path) -> list[Path]:
+def list_inbox(instance_root: Path, *, project: str | None = None) -> list[Path]:
+    from portable_context.bundle import refuse_symlinks
+
+    instance_root = Path(instance_root).expanduser()
+    refuse_symlinks(instance_root)
+    instance_root = instance_root.resolve()
     folder = instance_root / "inbox"
     if not folder.is_dir():
         return []
@@ -261,4 +447,11 @@ def list_inbox(instance_root: Path) -> list[Path]:
         for p in folder.glob("*.md")
         if p.is_file() and p.parent.name != "applied"
     ]
+    if project:
+        filtered: list[Path] = []
+        for path in items:
+            meta, _body = split_frontmatter(path.read_text(encoding="utf-8"))
+            if str(meta.get("project") or "").strip() == project:
+                filtered.append(path)
+        items = filtered
     return sorted(items, key=_inbox_sort_key)

@@ -41,7 +41,27 @@ rephrase beats a missed secret.
 
 Replacements use `[REDACTED:<rule>]` (for example `[REDACTED:email]`).
 
-`pctx install` is **global/user-scope only**.
+`pctx install` is **global/user-scope only**. Named bundle
+exports (`pctx pull atlas`, `pctx import`, native
+`--harness` renders) run the same scanner and **refuse** on findings. MCP
+(stdio and HTTP) scans every response and fails closed. `privacy.deny_projects`
+hides slugs from pull, MCP, and the CORE index. Instance and bundle
+`.pctxignore` files (gitignore syntax) skip matching paths in **serving and
+rendering only** (`load_concepts`, MCP reads, `pctx pull`, dest export).
+`scan_tree` / `pctx scan` **never** skip ignored paths — ignore is not a
+public-gate bypass. Export, dest upload, HTTP MCP, and CORE index inclusion are allowed **only**
+when normalized privacy (strip + casefold) is `public_ok`; any other value is
+treated as `instance_only`. Imported bundles always write `privacy: instance_only`
+(source frontmatter is ignored; opt in by setting `privacy: public_ok` in
+`projects/<slug>/manifest.yaml`). Attached instance_only (or denied or ignored)
+bundles are omitted from every dest/upload export (an omission note that names
+no content is OK). Local stdio MCP may read instance_only bundles, including
+attached ones. HTTP MCP refuses instance_only content unless
+`PCTX_MCP_SERVE_INSTANCE_ONLY` is set, and `list_projects` over HTTP omits
+non-exportable bundles unless that env is set. Any symlink in the instance
+tree (or on dest write targets) makes compile, pull, render, MCP, import, and
+scan refuse to operate. `pctx inbox import` redacts into
+`inbox/` only.
 
 ## Public denylist sources
 

@@ -161,12 +161,32 @@ def is_inside(path: Path, root: Path) -> bool:
 
 def load_concepts(root: Path) -> list[Concept]:
     root = Path(root).expanduser().resolve()
+    from portable_context.bundle import (
+        OwnerKind,
+        bundle_is_safe,
+        has_symlink_ancestor,
+        owner_of,
+        project_slug_for,
+        restriction_of,
+    )
+
     concepts: list[Concept] = []
     for path in iter_markdown_files(root):
         rel = path.relative_to(root)
         if rel.name in SKIP_NAMES:
             continue
         if rel.parts and rel.parts[0] in GENERATED_DIR_NAMES:
+            continue
+        if path.is_symlink() or has_symlink_ancestor(root, path):
+            try:
+                resolved = path.resolve()
+            except OSError:
+                continue
+            if not is_inside(resolved, root):
+                print(
+                    f"warning: skipping concept outside instance: {path} -> {resolved}",
+                    file=sys.stderr,
+                )
             continue
         resolved = path.resolve()
         if not is_inside(resolved, root):
@@ -175,10 +195,49 @@ def load_concepts(root: Path) -> list[Concept]:
                 file=sys.stderr,
             )
             continue
+        if restriction_of(root, resolved).blocked:
+            continue
+        slug = project_slug_for(root, resolved)
+        if slug and not bundle_is_safe(root, slug):
+            continue
         concept = parse_concept(path, strict=True)
-        if concept:
-            concepts.append(concept)
+        if not concept:
+            continue
+        if restriction_of(root, resolved, concept.meta).blocked:
+            continue
+        owner = owner_of(root, resolved, concept.meta)
+        if owner.kind is OwnerKind.BUNDLE and owner.slug and not bundle_is_safe(
+            root, owner.slug
+        ):
+            continue
+        concepts.append(concept)
     return concepts
+
+
+def iter_on_disk_concepts(root: Path) -> list[Concept]:
+    """Every parseable concept file, including ignored, denied, and invalid-slug bundles.
+
+    Used for inbox id collisions and supersede targets. Does not serve or export.
+    """
+    root = Path(root).expanduser().resolve()
+    from portable_context.bundle import has_symlink_ancestor
+
+    found: list[Concept] = []
+    for path in iter_markdown_files(root):
+        rel = path.relative_to(root)
+        if rel.name in SKIP_NAMES:
+            continue
+        if rel.parts and rel.parts[0] in GENERATED_DIR_NAMES:
+            continue
+        if path.is_symlink() or has_symlink_ancestor(root, path):
+            continue
+        resolved = path.resolve()
+        if not is_inside(resolved, root):
+            continue
+        concept = parse_concept(path, strict=False)
+        if concept:
+            found.append(concept)
+    return found
 
 
 def load_instance(root: Path) -> Instance:
@@ -225,6 +284,22 @@ def destination_for(meta: dict[str, Any], instance_root: Path) -> Path:
     folder = TYPE_DIR.get(type_name, "profile")
     ident = str(meta.get("id") or meta.get("title") or "untitled")
     slug = _safe_id_segment(ident)
+    raw_project = str(meta.get("project") or "").strip()
     if type_name == "project":
-        return instance_root / folder / slug / "context.md"
+        from portable_context.bundle import SLUG_PATTERN, require_listable_project
+
+        if not raw_project:
+            raise ValueError(
+                "type: project requires a valid project: slug "
+                f"matching {SLUG_PATTERN}; never derived from id"
+            )
+        bundle = require_listable_project(instance_root, raw_project)
+        return instance_root / "projects" / bundle / "context.md"
+    if raw_project:
+        from portable_context.bundle import require_listable_project
+
+        bundle = require_listable_project(instance_root, raw_project)
+        if type_name == "decision":
+            return instance_root / "projects" / bundle / "decisions" / f"{slug}.md"
+        return instance_root / "projects" / bundle / "knowledge" / f"{slug}.md"
     return instance_root / folder / f"{slug}.md"

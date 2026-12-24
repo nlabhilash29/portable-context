@@ -64,7 +64,21 @@ def compile_core(instance: Instance) -> str:
     max_lines = int(cfg.get("core_max_lines") or CORE_MAX_LINES_DEFAULT)
     max_bytes = int(cfg.get("core_max_bytes") or CORE_MAX_BYTES_DEFAULT)
 
+    from portable_context.bundle import (
+        filter_index_line,
+        hidden_core_tokens,
+        is_path_ignored,
+        restriction_of,
+    )
+
     active = [c for c in instance.concepts if _active(c)]
+    visible: list[Concept] = []
+    for concept in active:
+        restriction = restriction_of(instance.root, concept.path, concept.meta)
+        if restriction.blocked or not restriction.exportable:
+            continue
+        visible.append(concept)
+    active = visible
     active.sort(key=lambda c: (c.type, c.id or c.path.name))
 
     identity = [c for c in active if c.type == "fact" and (c.meta.get("core") or "identity" in c.id)]
@@ -80,8 +94,17 @@ def compile_core(instance: Instance) -> str:
     pinned_decisions = pinned_decisions[:3]
     projects = [c for c in active if c.type == "project"]
 
+    hidden = hidden_core_tokens(instance.root)
+
     index_path = instance.root / "projects" / "_index.md"
-    index_body = index_path.read_text(encoding="utf-8") if index_path.is_file() else ""
+    if (
+        index_path.is_symlink()
+        or not index_path.is_file()
+        or is_path_ignored(instance.root, index_path)
+    ):
+        index_body = ""
+    else:
+        index_body = index_path.read_text(encoding="utf-8")
 
     name = instance.config.get("name") or instance.root.name
 
@@ -131,12 +154,12 @@ def compile_core(instance: Instance) -> str:
 
         _, body = split_frontmatter(index_body)
         for line in body.strip().splitlines():
-            if line.strip():
+            if line.strip() and filter_index_line(line, hidden):
                 lines.append(line.rstrip())
         lines.append("")
     elif index_body.strip():
         for line in index_body.strip().splitlines():
-            if line.strip() and not line.startswith("#"):
+            if line.strip() and not line.startswith("#") and filter_index_line(line, hidden):
                 lines.append(line.rstrip())
         lines.append("")
     elif projects:
@@ -218,12 +241,51 @@ def validate_instance(instance: Instance) -> list[str]:
     return errors
 
 
-def compile_instance(root: Path) -> dict[str, Path]:
+def core_markdown(root: Path) -> str:
+    """Compile CORE from the live instance in memory. Never reads CORE.md from disk."""
+    from portable_context.bundle import refuse_symlinks
+
+    root = Path(root).expanduser()
+    refuse_symlinks(root)
+    root = root.resolve()
     instance = load_instance(root)
     errors = validate_instance(instance)
     if errors:
         raise ValueError("schema validation failed:\n" + "\n".join(errors))
     core = compile_core(instance)
+    extra = load_extra_patterns(instance.root)
+    findings = findings_from_text(Path("CORE.md"), core, extra=extra)
+    if findings:
+        raise ValueError(
+            "privacy scan failed; refuse to compile:\n"
+            + "\n".join(f.format() for f in findings)
+        )
+    return core
+
+
+def compile_instance(root: Path) -> dict[str, Path]:
+    import sys
+
+    from portable_context.bundle import (
+        invalid_project_folders,
+        invalid_slug_warning,
+        loose_project_file_warning,
+        loose_project_files,
+        refuse_symlinks,
+    )
+
+    root = Path(root).expanduser()
+    refuse_symlinks(root)
+    root = root.resolve()
+    for folder in invalid_project_folders(root):
+        print(invalid_slug_warning(folder.name), file=sys.stderr)
+    for loose in loose_project_files(root):
+        print(loose_project_file_warning(loose.name), file=sys.stderr)
+    instance = load_instance(root)
+    errors = validate_instance(instance)
+    if errors:
+        raise ValueError("schema validation failed:\n" + "\n".join(errors))
+    core = core_markdown(root)
     max_chars = int((instance.config.get("compile") or {}).get("chatgpt_max_chars") or CHATGPT_MAX_CHARS_DEFAULT)
     chatgpt = chatgpt_slice(core, max_chars=max_chars)
     rule_md = rulesync_rule_markdown(core)
