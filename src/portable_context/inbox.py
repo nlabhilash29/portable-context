@@ -314,7 +314,7 @@ def apply_proposal(
     concept_meta = _concept_meta(meta, update=updating)
     today = datetime.now(timezone.utc).date().isoformat()
     concept_meta["updated_at"] = today
-    if str(concept_meta.get("status") or meta.get("status") or "") == "draft":
+    if str(concept_meta.get("status") or meta.get("status") or "") in {"draft", "pending"}:
         concept_meta["status"] = "active"
 
     if updating:
@@ -335,7 +335,7 @@ def apply_proposal(
         merged["sources"] = sources
         merged["id"] = old_meta.get("id") or ident
         merged["updated_at"] = today
-        if str(merged.get("status") or "") == "draft":
+        if str(merged.get("status") or "") in {"draft", "pending"}:
             merged["status"] = "active"
         existing.write_text(dump_frontmatter(merged, body or old_body), encoding="utf-8")
         _archive_proposal(instance_root, proposal_path)
@@ -433,7 +433,9 @@ def _inbox_sort_key(path: Path) -> tuple[str, str, int]:
     return (stamp, rest, 0)
 
 
-def list_inbox(instance_root: Path, *, project: str | None = None) -> list[Path]:
+def list_inbox(
+    instance_root: Path, *, project: str | None = None, review: str | None = None
+) -> list[Path]:
     from portable_context.bundle import refuse_symlinks
 
     instance_root = Path(instance_root).expanduser()
@@ -447,11 +449,39 @@ def list_inbox(instance_root: Path, *, project: str | None = None) -> list[Path]
         for p in folder.glob("*.md")
         if p.is_file() and p.parent.name != "applied"
     ]
-    if project:
+    if project or review:
         filtered: list[Path] = []
         for path in items:
             meta, _body = split_frontmatter(path.read_text(encoding="utf-8"))
-            if str(meta.get("project") or "").strip() == project:
-                filtered.append(path)
+            if project and str(meta.get("project") or "").strip() != project:
+                continue
+            if review and str(meta.get("review") or "").strip() != review:
+                continue
+            filtered.append(path)
         items = filtered
     return sorted(items, key=_inbox_sort_key)
+
+
+def _proposal_matches(path: Path, ident: str) -> bool:
+    ident = ident.strip()
+    if path.name == ident or path.stem == ident:
+        return True
+    meta, _body = split_frontmatter(path.read_text(encoding="utf-8"))
+    return str(meta.get("id") or "") == ident
+
+
+def set_review(instance_root: Path, ident: str, review: str) -> list[Path]:
+    """Mark inbox proposal(s) approved / rejected / pending. Does not apply."""
+    if review not in {"pending", "approved", "rejected"}:
+        raise ValueError("review must be pending, approved, or rejected")
+    changed: list[Path] = []
+    for path in list_inbox(instance_root):
+        if not _proposal_matches(path, ident):
+            continue
+        meta, body = split_frontmatter(path.read_text(encoding="utf-8"))
+        meta["review"] = review
+        path.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+        changed.append(path)
+    if not changed:
+        raise ValueError(f"no inbox proposal matching {ident!r}")
+    return changed

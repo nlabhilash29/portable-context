@@ -1,0 +1,184 @@
+"""Local chat-log sources: allowlist, symlink refusal, removal, auto-approve."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from portable_context.cli import main
+from portable_context.concept import split_frontmatter
+from portable_context.sources import (
+    SourcesError,
+    add_source,
+    assert_path_allowed,
+    auto_approve_enabled,
+    detect_candidates,
+    read_source_text,
+    remove_source,
+    run_sources,
+)
+
+
+UNTICKED = "UNTICKED_CANARY_TOKEN_NEVER_READ"
+AFTER_REMOVE = "AFTER_REMOVE_CANARY_TOKEN_NEVER_READ"
+
+
+def _password_line() -> str:
+    return "pass" "word: " "hunter2" "CorrectHorse"
+
+
+def _session_jsonl(text: str) -> str:
+    return json.dumps({"type": "user", "message": {"content": text}}) + "\n"
+
+
+def test_detect_candidates_names_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    proj = home / ".claude" / "projects" / "-home-demo-atlas"
+    proj.mkdir(parents=True)
+    (proj / "sess.jsonl").write_text(_session_jsonl("We decided atlas ships next."), encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
+    cands = detect_candidates(home=home)
+    assert any(c.tool == "claude-code" and c.root == proj for c in cands)
+
+
+def test_unticked_path_never_read(jordan: Path, tmp_path: Path) -> None:
+    ticked = tmp_path / "ticked"
+    other = tmp_path / "other"
+    ticked.mkdir()
+    other.mkdir()
+    (ticked / "ok.jsonl").write_text(
+        _session_jsonl("We decided the ticked atlas session is durable."),
+        encoding="utf-8",
+    )
+    (other / "secret.jsonl").write_text(
+        _session_jsonl(f"Remember {UNTICKED} as a standing fact."),
+        encoding="utf-8",
+    )
+    add_source(jordan, tool="claude-code", root=ticked, project="atlas")
+    allowed = [ticked]
+    with pytest.raises(SourcesError, match="allowlist"):
+        read_source_text(other / "secret.jsonl", allowed)
+    with pytest.raises(SourcesError, match="allowlist"):
+        assert_path_allowed(other / "secret.jsonl", allowed)
+    written = run_sources(jordan)
+    blob = "\n".join(p.read_text(encoding="utf-8") for p in written)
+    assert UNTICKED not in blob
+    assert written
+    assert "ticked atlas session" in blob
+
+
+def test_symlink_escaping_ticked_root_refused(jordan: Path, tmp_path: Path) -> None:
+    ticked = tmp_path / "ticked"
+    outside = tmp_path / "outside"
+    ticked.mkdir()
+    outside.mkdir()
+    target = outside / "escape.jsonl"
+    target.write_text(_session_jsonl("We decided this is outside the allowlist."), encoding="utf-8")
+    link = ticked / "escape.jsonl"
+    link.symlink_to(target)
+    add_source(jordan, tool="cursor", root=ticked, project="atlas")
+    with pytest.raises(SourcesError, match="symlink"):
+        run_sources(jordan)
+    inbox = list((jordan / "inbox").glob("*.md"))
+    combined = "\n".join(p.read_text(encoding="utf-8") for p in inbox)
+    assert "outside the allowlist" not in combined
+
+
+def test_removal_stops_reads(jordan: Path, tmp_path: Path) -> None:
+    root = tmp_path / "sessions"
+    root.mkdir()
+    (root / "one.jsonl").write_text(
+        _session_jsonl("We decided the first atlas session is worth keeping."),
+        encoding="utf-8",
+    )
+    entry = add_source(jordan, tool="codex", root=root, project="atlas", ident="codex-atlas")
+    first = run_sources(jordan)
+    assert first
+    remove_source(jordan, entry.id)
+    runner = CliRunner()
+    listed = runner.invoke(main, ["sources", "list", "--path", str(jordan)])
+    assert listed.exit_code == 0
+    assert "codex-atlas" not in listed.output
+    (root / "two.jsonl").write_text(
+        _session_jsonl(f"We decided {AFTER_REMOVE} should never be ingested."),
+        encoding="utf-8",
+    )
+    second = run_sources(jordan)
+    assert second == []
+    inbox_text = "\n".join(p.read_text(encoding="utf-8") for p in (jordan / "inbox").glob("*.md"))
+    assert AFTER_REMOVE not in inbox_text
+
+
+def test_sources_run_pending_not_auto_approved(jordan: Path, tmp_path: Path) -> None:
+    root = tmp_path / "cc"
+    root.mkdir()
+    (root / "s.jsonl").write_text(
+        _session_jsonl("We decided auto-approve stays off for atlas."),
+        encoding="utf-8",
+    )
+    add_source(jordan, tool="claude-code", root=root, project="atlas")
+    assert auto_approve_enabled(jordan) is False
+    written = run_sources(jordan)
+    assert written
+    meta, _ = split_frontmatter(written[0].read_text(encoding="utf-8"))
+    assert meta.get("review") == "pending"
+    assert meta.get("project") == "atlas"
+    assert meta.get("status") == "pending"
+
+
+def test_auto_approve_never_on_scan_findings(jordan: Path, tmp_path: Path) -> None:
+    cfg_path = jordan / "context.yaml"
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    cfg.setdefault("sync", {})["auto_approve"] = True
+    cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    assert auto_approve_enabled(jordan) is True
+    root = tmp_path / "hot"
+    root.mkdir()
+    (root / "hot.jsonl").write_text(
+        _session_jsonl("We decided this standing rule and " + _password_line()),
+        encoding="utf-8",
+    )
+    add_source(jordan, tool="claude-code", root=root, project="atlas")
+    written = run_sources(jordan)
+    assert written
+    meta, _ = split_frontmatter(written[0].read_text(encoding="utf-8"))
+    assert meta.get("review") == "pending"
+
+
+def test_sources_cli_add_list_remove(jordan: Path, tmp_path: Path) -> None:
+    root = tmp_path / "cli-src"
+    root.mkdir()
+    (root / "a.jsonl").write_text(_session_jsonl("We decided CLI add works."), encoding="utf-8")
+    runner = CliRunner()
+    added = runner.invoke(
+        main,
+        [
+            "sources",
+            "add",
+            "--path",
+            str(jordan),
+            "--tool",
+            "claude-code",
+            "--root",
+            str(root),
+            "--project",
+            "atlas",
+            "--id",
+            "cli-atlas",
+        ],
+    )
+    assert added.exit_code == 0, added.output
+    listed = runner.invoke(main, ["sources", "list", "--path", str(jordan)])
+    assert "cli-atlas" in listed.output
+    ran = runner.invoke(main, ["sources", "run", "--path", str(jordan)])
+    assert ran.exit_code == 0, ran.output
+    assert "wrote" in ran.output
+    removed = runner.invoke(main, ["sources", "remove", "cli-atlas", "--path", str(jordan)])
+    assert removed.exit_code == 0, removed.output
+    listed = runner.invoke(main, ["sources", "list", "--path", str(jordan)])
+    assert "cli-atlas" not in listed.output

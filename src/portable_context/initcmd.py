@@ -48,11 +48,13 @@ def init_instance(
     dest.mkdir(parents=True, exist_ok=True)
     _copy_template(dest)
 
-    workflow = dest / ".github" / "workflows" / "privacy.yml"
-    if workflow.is_file():
-        text = workflow.read_text(encoding="utf-8")
-        text = text.replace(f"@{REF_PLACEHOLDER}", f"@{framework_git_ref()}")
-        workflow.write_text(text, encoding="utf-8")
+    wf_dir = dest / ".github" / "workflows"
+    if wf_dir.is_dir():
+        for workflow in sorted(wf_dir.glob("*.yml")):
+            text = workflow.read_text(encoding="utf-8")
+            updated = text.replace(f"@{REF_PLACEHOLDER}", f"@{framework_git_ref()}")
+            if updated != text:
+                workflow.write_text(updated, encoding="utf-8")
 
     context = dest / "context.yaml"
     if context.is_file() and repo:

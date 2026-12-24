@@ -30,7 +30,9 @@ from portable_context.inbox import (
     import_conversation,
     list_inbox,
     propose,
+    set_review,
 )
+from portable_context.sync import SyncError, is_instance_root, run_sync
 from portable_context.paths import default_home
 from portable_context.providers import MissingKeyError
 from portable_context.pull import pull as pull_instance
@@ -241,7 +243,7 @@ def scan(root: str | None, public: bool) -> None:
 
 
 @main.command("import")
-@click.option("--from", "source", type=click.Path(exists=True), required=True, help="Folder to import. Any layout.")
+@click.option("--from", "source", type=click.Path(exists=True), required=True, help="Folder or Claude/ChatGPT export.zip.")
 @click.option("--slug", required=False, default=None, help="Bundle slug (single-folder import). Omit to auto-detect child folders.")
 @click.option("--map", "maps", multiple=True, help="slug=path or a YAML mapping file (repeatable).")
 @click.option("--path", "instance_path", type=click.Path(), default=None)
@@ -255,14 +257,30 @@ def import_cmd(
     force: bool,
     dry_run: bool,
 ) -> None:
-    """Turn a folder tree into project bundles. Scans before writing. No LLM."""
+    """Turn a folder tree or a Claude/ChatGPT export zip into project bundles. Scans first."""
     from portable_context.scan import load_extra_patterns
 
     root = _instance_path(Path(instance_path) if instance_path else None)
     from portable_context.bundle import resolve_import_source
 
+    src_path = Path(source)
     try:
-        src = resolve_import_source(Path(source))
+        if src_path.is_file():
+            from portable_context.exportzip import format_export_plan, import_export_zip
+
+            plan = import_export_zip(root, src_path, dry_run=dry_run, force=force)
+            click.echo(format_export_plan(plan), nl=False)
+            if dry_run:
+                click.echo("dry-run: no files written")
+            else:
+                for dest in plan.written:
+                    click.echo(str(dest))
+            if plan.skipped_findings:
+                raise BundleError(
+                    "privacy scan failed; skipped groups with findings (see listing)"
+                )
+            return
+        src = resolve_import_source(src_path)
         mapping = parse_import_map(list(maps), src) if maps else None
         extra = load_extra_patterns(root)
         plans = plan_imports(
@@ -360,22 +378,29 @@ def inbox_propose(
 @click.argument("proposal", type=click.Path(exists=True), required=False)
 @click.option("--path", "instance_path", type=click.Path(), default=None)
 @click.option("--all", "apply_all", is_flag=True, help="Apply every pending inbox/*.md.")
+@click.option("--approved", "approved_only", is_flag=True, help="Apply only proposals with review: approved.")
 @click.option("--project", "project", default=None, help="Only apply proposals tagged with this bundle.")
 def inbox_apply(
-    proposal: str | None, instance_path: str | None, apply_all: bool, project: str | None
+    proposal: str | None,
+    instance_path: str | None,
+    apply_all: bool,
+    approved_only: bool,
+    project: str | None,
 ) -> None:
     """Validate, scan, and merge an inbox proposal into the instance. No LLM."""
     root = _instance_path(Path(instance_path) if instance_path else None)
     paths: list[Path]
-    if apply_all:
+    if apply_all or approved_only:
         try:
-            paths = list_inbox(root, project=project)
+            paths = list_inbox(
+                root, project=project, review="approved" if approved_only else None
+            )
         except BundleError as exc:
             raise click.ClickException(str(exc)) from exc
     elif proposal:
         paths = [Path(proposal).expanduser().resolve()]
     else:
-        raise click.ClickException("pass a proposal file or --all")
+        raise click.ClickException("pass a proposal file, --all, or --approved")
     if not paths:
         click.echo("inbox empty")
         return
@@ -423,10 +448,11 @@ def inbox_import(
 @inbox.command("list")
 @click.option("--path", "instance_path", type=click.Path(), default=None)
 @click.option("--project", "project", default=None, help="Only list proposals for this bundle.")
-def inbox_list(instance_path: str | None, project: str | None) -> None:
+@click.option("--review", "review", default=None, help="Filter by review: pending|approved|rejected.")
+def inbox_list(instance_path: str | None, project: str | None, review: str | None) -> None:
     root = _instance_path(Path(instance_path) if instance_path else None)
     try:
-        items = list_inbox(root, project=project)
+        items = list_inbox(root, project=project, review=review)
     except BundleError as exc:
         raise click.ClickException(str(exc)) from exc
     if not items:
@@ -434,6 +460,66 @@ def inbox_list(instance_path: str | None, project: str | None) -> None:
         return
     for path in items:
         click.echo(str(path))
+
+
+@inbox.command("review")
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+@click.option("--approve", "approve_ids", multiple=True, help="Proposal id (or filename) to approve.")
+@click.option("--reject", "reject_ids", multiple=True, help="Proposal id (or filename) to reject.")
+@click.option("--project", "project", default=None)
+def inbox_review(
+    instance_path: str | None,
+    approve_ids: tuple[str, ...],
+    reject_ids: tuple[str, ...],
+    project: str | None,
+) -> None:
+    """List pending suggestions; approve or reject by id. Interactive if no flags."""
+    from portable_context.concept import split_frontmatter
+
+    root = _instance_path(Path(instance_path) if instance_path else None)
+    try:
+        if approve_ids or reject_ids:
+            for ident in approve_ids:
+                for path in set_review(root, ident, "approved"):
+                    click.echo(f"approved {path.name}")
+            for ident in reject_ids:
+                for path in set_review(root, ident, "rejected"):
+                    click.echo(f"rejected {path.name}")
+            return
+        items = list_inbox(root, project=project, review="pending")
+        if not items:
+            items = [p for p in list_inbox(root, project=project) if True]
+            pending = []
+            for path in items:
+                meta, _body = split_frontmatter(path.read_text(encoding="utf-8"))
+                if str(meta.get("review") or "pending") == "pending":
+                    pending.append(path)
+            items = pending
+        if not items:
+            click.echo("no pending inbox proposals")
+            return
+        for path in items:
+            meta, body = split_frontmatter(path.read_text(encoding="utf-8"))
+            ident = str(meta.get("id") or path.stem)
+            click.echo(f"{ident}  {meta.get('title') or path.name}  project={meta.get('project') or '-'}")
+            preview = (body or "").strip().splitlines()
+            if preview:
+                click.echo("  " + preview[0][:120])
+            if not sys.stdin.isatty():
+                continue
+            choice = click.prompt(
+                "approve / reject / skip",
+                default="skip",
+                show_default=True,
+            ).strip().lower()
+            if choice in {"a", "approve", "y", "yes"}:
+                set_review(root, ident, "approved")
+                click.echo(f"approved {ident}")
+            elif choice in {"r", "reject", "n", "no"}:
+                set_review(root, ident, "rejected")
+                click.echo(f"rejected {ident}")
+    except (ValueError, BundleError) as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @main.command()
@@ -540,3 +626,121 @@ def mcp_cmd(
 ) -> None:
     """MCP server for one instance (stdio, or ``--http``). Requires the mcp extra from git."""
     _mcp_run(instance_path, http=http, port=port, host=host)
+
+
+@main.command("sync")
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+@click.option("--no-commit", is_flag=True, help="Apply approved proposals but do not git commit.")
+@click.option("--project", "project", default=None, help="Only approved proposals for this bundle.")
+def sync_cmd(instance_path: str | None, no_commit: bool, project: str | None) -> None:
+    """Apply approved inbox proposals, scan, and commit. No-op without context.yaml."""
+    if instance_path:
+        root = Path(instance_path).expanduser()
+    else:
+        import os
+
+        env_path = os.environ.get("PCTX_PATH")
+        root = Path(env_path).expanduser() if env_path else Path.cwd()
+    try:
+        from portable_context.bundle import refuse_symlinks
+
+        refuse_symlinks(root, contents=False)
+        if root.exists():
+            root = root.resolve()
+        if not is_instance_root(root):
+            click.echo("skip: not a portable-context instance (no context.yaml)")
+            return
+        result = run_sync(root, commit=not no_commit, project=project)
+    except (SyncError, BundleError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if result.skipped:
+        click.echo(result.message or f"skip: {result.skipped}")
+        return
+    click.echo(result.message or "sync complete")
+    for dest in result.applied:
+        click.echo(f"  applied {dest}")
+    for path in result.skipped_dupes:
+        click.echo(f"  skipped duplicate {path.name}")
+    if result.committed:
+        click.echo("  committed")
+
+
+@main.group()
+def sources() -> None:
+    """Opt-in local chat-log sources (Claude Code, Cursor, Codex)."""
+
+
+@sources.command("add")
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+@click.option("--tool", type=click.Choice(["claude-code", "cursor", "codex"]), default=None)
+@click.option("--root", "source_root", type=click.Path(), default=None)
+@click.option("--project", "project", default=None)
+@click.option("--id", "ident", default=None)
+def sources_add(
+    instance_path: str | None,
+    tool: str | None,
+    source_root: str | None,
+    project: str | None,
+    ident: str | None,
+) -> None:
+    """Interactive picker of detected session stores, or non-interactive --tool/--root/--project."""
+    from portable_context.sources import SourcesError, add_source, interactive_add
+
+    root = _instance_path(Path(instance_path) if instance_path else None)
+    try:
+        if tool and source_root and project:
+            entry = add_source(
+                root, tool=tool, root=Path(source_root), project=project, ident=ident
+            )
+            click.echo(f"added {entry.id} -> {entry.project} ({entry.root})")
+            return
+        if tool or source_root or project:
+            raise click.ClickException("pass --tool, --root, and --project together, or none for the picker")
+        interactive_add(root)
+    except (SourcesError, BundleError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@sources.command("list")
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+def sources_list(instance_path: str | None) -> None:
+    from portable_context.sources import format_entry, load_entries
+
+    root = _instance_path(Path(instance_path) if instance_path else None)
+    entries = load_entries(root)
+    if not entries:
+        click.echo("no sources configured")
+        return
+    for entry in entries:
+        click.echo(format_entry(entry))
+
+
+@sources.command("remove")
+@click.argument("source_id")
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+def sources_remove(source_id: str, instance_path: str | None) -> None:
+    from portable_context.sources import SourcesError, remove_source
+
+    root = _instance_path(Path(instance_path) if instance_path else None)
+    try:
+        entry = remove_source(root, source_id)
+    except SourcesError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"removed {entry.id}")
+
+
+@sources.command("run")
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+@click.option("--provider", default=None, help="BYOK provider; omit for extractive fallback (no LLM).")
+def sources_run(instance_path: str | None, provider: str | None) -> None:
+    """Summarize new sessions from ticked sources into pending inbox proposals."""
+    from portable_context.sources import SourcesError, run_sources
+
+    root = _instance_path(Path(instance_path) if instance_path else None)
+    try:
+        written = run_sources(root, provider=provider)
+    except (SourcesError, BundleError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"wrote {len(written)} inbox proposal(s)")
+    for path in written:
+        click.echo(f"  {path}")

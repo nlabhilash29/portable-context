@@ -10,3 +10,4 @@ __pycache__/
 *.pctx-backup-*
 inbox/raw/*
 !inbox/raw/.gitkeep
+sources.yaml

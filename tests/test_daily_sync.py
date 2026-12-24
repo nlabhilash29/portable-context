@@ -1,0 +1,284 @@
+"""Daily sync: MCP instructions, pctx sync, template no-op, scan, membership."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from portable_context.cli import main
+from portable_context.concept import split_frontmatter
+from portable_context.inbox import apply_proposal, propose, set_review
+from portable_context.mcp_tools import propose_update
+from portable_context.sync import SyncError, is_instance_root, run_sync
+
+
+def _password_line() -> str:
+    return "pass" "word: " "hunter2" "CorrectHorse"
+
+
+def _git_init(root: Path) -> None:
+    subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "pctx@example.com"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "pctx"], check=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+
+def _head(root: Path) -> str:
+    out = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return out.stdout.strip()
+
+
+def _approved(jordan: Path, *, ident: str, title: str, body: str, project: str = "atlas", action: str = "add") -> Path:
+    return propose(
+        jordan,
+        meta={
+            "type": "lesson",
+            "id": ident,
+            "title": title,
+            "project": project,
+            "review": "approved",
+        },
+        body=body,
+        harness="manual",
+        action=action,
+    )
+
+
+def test_template_sync_is_noop(tmp_path: Path) -> None:
+    empty = tmp_path / "not-an-instance"
+    empty.mkdir()
+    assert is_instance_root(empty) is False
+    runner = CliRunner()
+    result = runner.invoke(main, ["sync", "--path", str(empty)])
+    assert result.exit_code == 0, result.output
+    assert "skip" in result.output
+    assert list(empty.iterdir()) == []  # nothing written
+
+
+def test_framework_root_has_no_instance_marker() -> None:
+    assert not Path("context.yaml").is_file()
+    runner = CliRunner()
+    result = runner.invoke(main, ["sync", "--path", "."])
+    assert result.exit_code == 0, result.output
+    assert "skip" in result.output
+
+
+def test_sync_workflow_least_privilege() -> None:
+    for rel in (
+        ".github/workflows/pctx-sync.yml",
+        "templates/instance/.github/workflows/pctx-sync.yml",
+    ):
+        text = Path(rel).read_text(encoding="utf-8")
+        data = yaml.safe_load(text)
+        assert data["permissions"] == {"contents": "write"}
+        assert "pull-requests" not in (data.get("permissions") or {})
+        assert "id-token" not in (data.get("permissions") or {})
+        assert "schedule:" in text
+        assert "workflow_dispatch:" in text
+        assert "context.yaml" in text
+        assert "contents: write" in text
+
+
+def test_auto_approve_off_by_default(jordan: Path) -> None:
+    from portable_context.sources import auto_approve_enabled
+
+    assert auto_approve_enabled(jordan) is False
+    cfg = yaml.safe_load(Path("templates/instance/context.yaml").read_text(encoding="utf-8"))
+    assert cfg["sync"]["auto_approve"] is False
+
+
+def test_propose_update_pending_not_synced(jordan: Path) -> None:
+    dest = propose_update(
+        jordan,
+        type="lesson",
+        id="lesson.mcp-pending",
+        title="MCP pending",
+        body="We decided the atlas funnel stays YAML.",
+        project="atlas",
+    )
+    meta, _body = split_frontmatter(dest.read_text(encoding="utf-8"))
+    assert meta.get("review") == "pending"
+    result = run_sync(jordan, commit=False)
+    assert result.applied == []
+    knowledge = jordan / "projects" / "atlas" / "knowledge" / "lesson.mcp-pending.md"
+    assert not knowledge.exists()
+    assert dest.is_file()
+
+
+def test_sync_applies_only_approved(jordan: Path) -> None:
+    pending = propose(
+        jordan,
+        meta={
+            "type": "lesson",
+            "id": "lesson.pending-left",
+            "title": "Leave me",
+            "project": "atlas",
+            "review": "pending",
+        },
+        body="We decided this pending item stays in inbox.",
+        harness="sources",
+    )
+    approved = _approved(
+        jordan,
+        ident="lesson.approved-in",
+        title="Approved in",
+        body="We decided approved items merge into atlas.",
+    )
+    result = run_sync(jordan, commit=False)
+    assert any(p.name == "lesson.approved-in.md" for p in result.applied)
+    assert pending.is_file()
+    assert not approved.exists()
+    written = jordan / "projects" / "atlas" / "knowledge" / "lesson.approved-in.md"
+    assert written.is_file()
+    assert "approved items merge" in written.read_text(encoding="utf-8")
+
+
+def test_sync_refuses_on_scan_finding(jordan: Path) -> None:
+    _git_init(jordan)
+    before = _head(jordan)
+    (jordan / "profile" / "leak.md").write_text(_password_line() + "\n", encoding="utf-8")
+    _approved(
+        jordan,
+        ident="lesson.should-not-land",
+        title="Should not land",
+        body="We decided nothing secret goes in.",
+    )
+    with pytest.raises(SyncError, match="privacy scan failed"):
+        run_sync(jordan, commit=True)
+    assert _head(jordan) == before
+    assert not (jordan / "projects" / "atlas" / "knowledge" / "lesson.should-not-land.md").exists()
+
+
+def test_sync_no_cross_project_move(jordan: Path) -> None:
+    first = _approved(
+        jordan,
+        ident="lesson.stay-atlas",
+        title="Stay atlas",
+        body="We decided this lesson belongs to atlas only.",
+    )
+    apply_proposal(jordan, first)
+    dest = jordan / "projects" / "atlas" / "knowledge" / "lesson.stay-atlas.md"
+    assert dest.is_file()
+    propose(
+        jordan,
+        meta={
+            "type": "lesson",
+            "id": "lesson.stay-atlas",
+            "title": "Stay atlas",
+            "project": "onboarding",
+            "review": "approved",
+        },
+        body="Trying to move this into onboarding.",
+        harness="manual",
+        action="update",
+    )
+    with pytest.raises(SyncError, match="bundle"):
+        run_sync(jordan, commit=False)
+    assert dest.is_file()
+    assert "atlas only" in dest.read_text(encoding="utf-8")
+    assert not (jordan / "projects" / "onboarding" / "knowledge" / "lesson.stay-atlas.md").exists()
+
+
+def test_sync_dedupes_near_identical(jordan: Path) -> None:
+    body = "We decided the warehouse freshness blocker stays at six hours."
+    first = _approved(jordan, ident="lesson.dup-a", title="Dup a", body=body)
+    apply_proposal(jordan, first)
+    _approved(jordan, ident="lesson.dup-b", title="Dup a", body=body)
+    result = run_sync(jordan, commit=False)
+    assert result.applied == []
+    assert result.skipped_dupes
+    assert not (jordan / "projects" / "atlas" / "knowledge" / "lesson.dup-b.md").exists()
+
+
+def test_sync_commits_when_clean(jordan: Path) -> None:
+    _git_init(jordan)
+    before = _head(jordan)
+    _approved(
+        jordan,
+        ident="lesson.git-land",
+        title="Git land",
+        body="We decided sync commits only after a clean scan.",
+    )
+    result = run_sync(jordan, commit=True)
+    assert result.committed is True
+    assert _head(jordan) != before
+    log = subprocess.run(
+        ["git", "-C", str(jordan), "log", "-1", "--pretty=%s"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "pctx sync" in log.stdout
+
+
+def test_inbox_review_approve_reject(jordan: Path) -> None:
+    dest = propose(
+        jordan,
+        meta={
+            "type": "lesson",
+            "id": "lesson.review-me",
+            "title": "Review me",
+            "project": "atlas",
+            "review": "pending",
+        },
+        body="We decided humans approve first.",
+        harness="sources",
+    )
+    runner = CliRunner()
+    result = runner.invoke(
+        main, ["inbox", "review", "--path", str(jordan), "--approve", "lesson.review-me"]
+    )
+    assert result.exit_code == 0, result.output
+    meta, _ = split_frontmatter(dest.read_text(encoding="utf-8"))
+    assert meta.get("review") == "approved"
+    result = runner.invoke(
+        main, ["inbox", "review", "--path", str(jordan), "--reject", "lesson.review-me"]
+    )
+    assert result.exit_code == 0, result.output
+    meta, _ = split_frontmatter(dest.read_text(encoding="utf-8"))
+    assert meta.get("review") == "rejected"
+
+
+def test_mcp_instructions_field(jordan: Path) -> None:
+    pytest.importorskip("mcp")
+    from portable_context.mcp_instructions import MCP_WRITEBACK_INSTRUCTIONS
+    from portable_context.mcp_server import build_server
+
+    server = build_server(jordan)
+    text = server.instructions or ""
+    assert text == MCP_WRITEBACK_INSTRUCTIONS
+    assert "propose_update" in text
+    assert "project" in text
+    assert "secret" in text.lower()
+    assert "PII" in text or "pii" in text.lower()
+    assert "ChatGPT" in text
+
+
+def test_init_substitutes_sync_workflow_ref(tmp_path: Path) -> None:
+    from portable_context.initcmd import init_instance
+
+    dest = init_instance(dest=tmp_path / "inst")
+    wf = (dest / ".github" / "workflows" / "pctx-sync.yml").read_text(encoding="utf-8")
+    assert "@<ref>" not in wf
+    assert "portable-context@" in wf
+    assert "contents: write" in wf
+    ignore = (dest / ".gitignore").read_text(encoding="utf-8")
+    assert "sources.yaml" in ignore
+
+
+def test_docs_no_chatgpt_connector() -> None:
+    connectors = Path("docs/connectors.md").read_text(encoding="utf-8")
+    readme = Path("README.md").read_text(encoding="utf-8")
+    assert "does **not** ship a ChatGPT" in connectors or "does **not** ship a ChatGPT" in readme
+    assert "chatgpt-project" in readme
+    assert "pctx pull" in connectors and "chatgpt-project" in connectors

@@ -1,0 +1,34 @@
+name: pctx-sync
+
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Detect instance marker
+        id: inst
+        run: |
+          if [ -f context.yaml ]; then
+            echo "instance=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "instance=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.inst.outputs.instance == 'true'
+        with:
+          python-version: "3.12"
+      - name: Install
+        if: steps.inst.outputs.instance == 'true'
+        run: pip install -e .
+      - name: Nightly inbox sync
+        if: steps.inst.outputs.instance == 'true'
+        run: pctx sync --path .
+        # No-op on this public template (no instance context.yaml).

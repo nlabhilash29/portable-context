@@ -23,6 +23,8 @@ providers:
   openai_compatible:
     base_url: http://localhost:11434/v1
     model: llama3.1
+sync:
+  auto_approve: false
 harnesses:
   claude-code: { enabled: true, scope: user }
   cursor: { enabled: true, scope: user }

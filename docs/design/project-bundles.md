@@ -324,3 +324,9 @@ Out of this milestone: OAuth for ChatGPT custom MCP, applying the Render
 blueprint (captain's word), Gemini global install (docs already),
 auto-distill into the right bundle from hook cwd heuristics. `is_template`
 on GitHub if the integration token cannot PATCH the repo.
+
+## Daily sync (later ship)
+
+Claude/Grok MCP write-back, nightly `pctx sync`, local `pctx sources`, and
+one-time `pctx import --from export.zip` are documented in
+[daily-sync.md](daily-sync.md).

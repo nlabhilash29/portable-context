@@ -177,11 +177,30 @@ def test_every_cli_subcommand_refuses_symlinked_instance(jordan: Path, tmp_path:
         ["inbox", "apply", "--path", str(jordan), "--all"],
         ["inbox", "import", str(session), "--path", str(jordan), "--project", "atlas"],
         ["inbox", "list", "--path", str(jordan)],
+        ["inbox", "review", "--path", str(jordan), "--approve", "lesson.cli-sym"],
         ["distill", "--path", str(session), "--instance", str(jordan)],
         ["hook", "enqueue", "--path", str(jordan), "--harness", "cursor"],
         ["mcp", "--path", str(jordan)],
+        ["sync", "--path", str(jordan)],
+        ["sources", "list", "--path", str(jordan)],
+        ["sources", "run", "--path", str(jordan)],
+        [
+            "sources",
+            "add",
+            "--path",
+            str(jordan),
+            "--tool",
+            "claude-code",
+            "--root",
+            str(src),
+            "--project",
+            "atlas",
+        ],
+        ["sources", "remove", "x", "--path", str(jordan)],
     ]
-    covered = {tuple(args[:2]) if args[0] in {"inbox", "hook"} else args[0] for args in cases}
+    covered = {
+        tuple(args[:2]) if args[0] in {"inbox", "hook", "sources"} else args[0] for args in cases
+    }
     assert set(main.commands) == {
         "init",
         "pull",
@@ -194,9 +213,18 @@ def test_every_cli_subcommand_refuses_symlinked_instance(jordan: Path, tmp_path:
         "distill",
         "hook",
         "mcp",
+        "sync",
+        "sources",
     }
-    assert set(main.commands["inbox"].commands) == {"propose", "apply", "import", "list"}
+    assert set(main.commands["inbox"].commands) == {
+        "propose",
+        "apply",
+        "import",
+        "list",
+        "review",
+    }
     assert set(main.commands["hook"].commands) == {"enqueue"}
+    assert set(main.commands["sources"].commands) == {"add", "list", "remove", "run"}
     assert "init" in covered
     assert "mcp" in covered
     runner = CliRunner()

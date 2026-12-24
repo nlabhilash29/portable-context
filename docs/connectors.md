@@ -5,10 +5,11 @@ per-project tools as stdio (`list_projects`, `get_project_context`,
 `search_context` / `read_note` with `project`, `propose_update` into `inbox/`)
 over streamable HTTP at `/mcp`.
 
-Grok.com custom connectors, Claude custom connectors, and ChatGPT's custom MCP
-server take a **remote HTTPS URL**, not stdio. Plan limits apply on each
-surface. **Do not deploy this service without the captain's word.** This repo
-ships a Dockerfile and `render.yaml`; it does not create a Render service.
+Grok.com custom connectors and Claude custom connectors take a **remote HTTPS
+URL**, not stdio. This repo does **not** ship a ChatGPT connector. Plan limits
+apply on each surface. **Do not deploy this service without the captain's word.**
+This repo ships a Dockerfile and `render.yaml`; it does not create a Render
+service.
 
 ## Auth
 
@@ -27,9 +28,7 @@ Grok custom MCP connectors accept a public URL and "any required
 authentication" ([Connectors](https://docs.grok.com/grok/connectors)).
 
 Until OAuth ships, treat the bearer token as the gate for Grok and Claude
-header-based connectors, and do not point ChatGPT at a server that only
-accepts bearer unless ChatGPT is configured with no-auth (not recommended)
-or the OAuth follow-up is done.
+header-based connectors. Do not point ChatGPT at this server.
 
 Every tool response is scanned with `portable_context.scan` and **fails
 closed**. `privacy.deny_projects` and `.pctxignore` paths are never served.
@@ -62,8 +61,8 @@ uses `render.yaml`:
 
 Bind `0.0.0.0:$PORT`. The entrypoint clones the instance at boot because
 Render's filesystem is ephemeral. Copy the generated token into Grok / Claude
-connector settings. **Do not apply this blueprint from the captain's machines
-without an explicit deploy order.**
+connector settings (not ChatGPT). **Do not apply this blueprint from the
+captain's machines without an explicit deploy order.**
 
 ## Cloudflare (not offered)
 
@@ -89,12 +88,24 @@ future deploy. MCP path is `/mcp`.
 Verified: [Connectors](https://docs.grok.com/grok/connectors) (updated
 2026-10-10). Custom MCP: grok.com/connectors → New Connector → Custom →
 public MCP server URL + any required authentication. The server must be
-reachable on the public internet (tunnel if it is only local).
+reachable on the public internet (localhost is rejected; tunnel if it is
+only local). Official docs say custom connectors are **available to all Grok
+users**. Business and SuperGrok Business / Enterprise / Government have
+admin-provisioned connectors
+([connector management](https://docs.grok.com/grok/connector-management)).
+
+**Uncertain:** whether a free vs paid *consumer* Grok plan differs in
+practice from “all users”; pricing pages no longer list a Connectors row.
+If a consumer plan cannot add a custom MCP connector, use the Grok Projects
+upload route (`pctx pull <slug> --harness grok`) until that is confirmed.
 
 1. Open [grok.com/connectors](https://grok.com/connectors).
 2. New Connector → Custom.
-3. URL: `https://<host>/mcp`.
-4. Auth: bearer / header as the dialog offers; use `PCTX_MCP_TOKEN`.
+3. URL: `https://<host>/mcp` (must be public HTTPS; `/mcp` streamable HTTP).
+4. Auth: bearer / header as the dialog offers; value of `PCTX_MCP_TOKEN`.
+5. Save, then enable the connector in the chat (and in a Grok Project if you
+   also uploaded files). The model should call `propose_update` with `project`
+   when something durable comes up; never secrets or PII.
 
 Grok **Projects** (instructions + shared files) are a separate native render
 target — see [harnesses.md](harnesses.md). They are not the MCP connector.
@@ -107,31 +118,41 @@ Claude connects from Anthropic's infrastructure to a public **HTTPS port 443**
 URL (custom ports such as `:8443` are refused). Free plans: one custom
 connector; other plans allow more.
 
-1. Connectors directory → Add → Add custom connector.
-2. Server URL: `https://<host>/mcp`.
+1. In claude.ai: **Search and tools** → **Connectors** → **Add custom connector**
+   (or the Connectors directory → Add custom connector).
+2. Server URL: `https://<host>/mcp` (HTTPS port **443** only; `:8443` is refused).
 3. Auth: API key as a request header (scheme Bearer, value of
    `PCTX_MCP_TOKEN`; Claude stores it as the connector credential), or OAuth
    when that follow-up exists.
+4. Enable the connector on the Project or chat. The MCP `instructions` tell
+   the model to call `propose_update` with a `project` tag for durable
+   decisions, preferences, and project facts — never secrets or PII.
 
 Claude Code stdio (`pctx mcp` without `--http`) is unchanged — see [mcp.md](mcp.md).
 
-### ChatGPT custom MCP server
+### ChatGPT — no connector (upload route)
 
-Verified: [Connecting custom MCP servers in ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)
-and [Add custom MCP server](https://developers.openai.com/api/docs/guides/custom-mcp-server).
-Transport: SSE or streamable HTTP at a public HTTPS URL (typically `/mcp`).
-Auth options documented there: **OAuth, none, or mixed** — not a custom
-static `Authorization` header. Availability is plan-gated (Business /
-Enterprise/Edu on web; workspace admin controls).
+This repo does **not** ship a ChatGPT MCP connector. ChatGPT custom MCP is
+plan-gated (Business / Enterprise/Edu) and documents **OAuth or none**, not a
+static bearer header, so this server's `PCTX_MCP_TOKEN` gate would not match.
 
-1. ChatGPT Plugins → plus → Add custom MCP server.
-2. Server URL: `https://<host>/mcp`.
-3. Auth: OAuth when implemented; do not assume ChatGPT will send
-   `PCTX_MCP_TOKEN`.
+Use the manual upload route:
+
+```bash
+pctx pull <slug> --harness chatgpt-project --dest ./out
+# Paste out/chatgpt-project/<slug>/instructions.txt
+# Upload out/chatgpt-project/<slug>/files/
+```
+
+Write-back without MCP: `pctx inbox import session.txt --project <slug>`
+(redacts, inbox only). One-time history: `pctx import --from export.zip`.
 
 ## Write-back
 
-When the connector is attached, the model calls `propose_update` (inbox only,
-`destructiveHint: false`). When MCP is not available (ChatGPT / Grok
-Projects file uploads, a paste), use `pctx inbox import <file> --project <slug>`
-for a conversation summary. That path redacts and writes **only** `inbox/`.
+When a Claude or Grok connector is attached, the model's MCP `instructions`
+tell it to call `propose_update` with a `project` tag (inbox only,
+`destructiveHint: false`, `review: pending`). When MCP is not available
+(ChatGPT / Grok Projects file uploads, a paste), use
+`pctx inbox import <file> --project <slug>` for a conversation summary. That
+path redacts and writes **only** `inbox/`. Nightly `pctx sync` applies
+**approved** proposals only.

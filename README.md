@@ -95,14 +95,16 @@ pctx pull atlas --path examples/jordan-vale --harness claude-project --dest ./ou
 # Paste out/claude-project/atlas/instructions.md into the Claude Project.
 # Upload out/claude-project/atlas/files/
 pip install "portable-context[mcp] @ git+https://github.com/nlabhilash29/portable-context@main"
-# After you deploy YOUR MCP (Render button below): Connectors → Add custom
-# connector → https://YOUR-HOST/mcp → API key header, scheme Bearer.
-# Plan limits: Free = 1 custom connector. HTTPS :443 only.
+# After you deploy YOUR MCP (Render button below):
+# Claude → Search and tools → Connectors → Add custom connector
+# Server URL https://YOUR-HOST/mcp (HTTPS :443 only). Auth: API key header,
+# scheme Bearer, value of PCTX_MCP_TOKEN. Free = 1 custom connector.
+# The model should call propose_update with a project tag (never secrets/PII).
 ```
 
 Docs: [connectors.md](docs/connectors.md), [harnesses.md](docs/harnesses.md).
 
-### ChatGPT (Projects + custom MCP)
+### ChatGPT (Projects — upload route only)
 
 ```bash
 pctx pull atlas --path examples/jordan-vale --harness chatgpt-project --dest ./out
@@ -110,9 +112,10 @@ pctx pull atlas --path examples/jordan-vale --harness chatgpt-project --dest ./o
 # Upload out/chatgpt-project/atlas/files/  (plan file limits apply)
 ```
 
-Custom MCP is a **remote HTTPS URL** (not stdio), Business / Enterprise/Edu
-on web, admin-gated. Auth is **OAuth or none** — a static bearer header may
-not be sent. See [connectors.md](docs/connectors.md).
+This repo does **not** ship a ChatGPT MCP connector. ChatGPT uses the
+manual `pctx pull <slug> --harness chatgpt-project` upload route. Write-back
+is `pctx inbox import session.txt --project atlas` (or a one-time
+`pctx import --from export.zip`). See [connectors.md](docs/connectors.md).
 
 ### Grok (verified only)
 
@@ -127,9 +130,13 @@ workspaces, upload files for smarter chats”); changelog documents a project
 **instructions** tab and a **file** panel
 ([changelog](https://grok.com/product/grok/changelog)). Chat uploads:
 [How do I upload files to Grok?](https://grok.com/help/files-and-data/how-do-i-upload-files-to-grok).
-Custom MCP (separate): [connectors](https://docs.grok.com/grok/connectors) →
-grok.com/connectors → Custom → public `/mcp` URL. Do not claim unpublished
-caps.
+Custom MCP (separate, in-app write-back): [connectors](https://docs.grok.com/grok/connectors)
+→ grok.com/connectors → New Connector → Custom → public `https://YOUR-HOST/mcp`
+plus bearer `PCTX_MCP_TOKEN`. Official docs (2026-10-10) say custom connectors
+are available to all Grok users; Business/Enterprise admins provision
+org-wide. See UNCERTAINTIES in [daily-sync.md](docs/design/daily-sync.md).
+The model should call `propose_update` with a `project` tag. Do not claim
+unpublished caps.
 
 ### Grok Bot (skills)
 
@@ -139,17 +146,36 @@ pctx pull atlas --path examples/jordan-vale --harness grok-bot --dest ./out
 # (frontmatter name + description). Plugin hooks do not run.
 ```
 
-### Cursor / Claude Code (workdir)
+### Claude Code (workdir + local sources)
 
 ```bash
 pctx pull atlas --path examples/jordan-vale --dest .
-# writes AGENTS.md, CLAUDE.md, .cursor/rules/ into THIS repo
+# writes CLAUDE.md (and AGENTS.md / .cursor/rules/) into THIS repo
 pctx mcp --path examples/jordan-vale   # stdio MCP; see docs/mcp.md
+pctx sources add --tool claude-code --root ~/.claude/projects/<encoded-cwd> --project atlas
+```
+
+### Cursor (workdir + local sources)
+
+```bash
+pctx pull atlas --path examples/jordan-vale --dest .
+pctx sources add --tool cursor --root ~/.cursor/projects/<slug>/agent-transcripts --project atlas
+```
+
+### Codex (workdir + local sources)
+
+```bash
+pctx pull atlas --path examples/jordan-vale --harness codex --dest .
+pctx sources add --tool codex --root ~/.codex/sessions --project atlas
 ```
 
 `pctx install` stays **user-global Core only**. Node
 `^22.22.2` + [rulesync](https://github.com/dyoshikawa/rulesync) `@53` for a
 live global install; `--dry-run` lists files without it.
+
+Local session ingest is opt-in (`pctx sources add`); `pctx sources run` writes
+**pending** inbox suggestions. Nightly `pctx sync` applies **approved** only.
+See [daily-sync.md](docs/design/daily-sync.md).
 
 ## Deploy your own MCP (Render)
 

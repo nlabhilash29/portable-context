@@ -324,10 +324,11 @@ def propose_update(
         raise PermissionError(f"project {project!r} is denied")
     meta = {
         "action": "add",
-        "harness": "manual" if harness == "mcp" else harness,
+        "harness": harness or "mcp",
         "type": type,
         "id": id,
         "title": title,
+        "review": "pending",
     }
     if project:
         meta["project"] = project
