@@ -178,6 +178,9 @@ HIDDEN_MOVE_MSG = (
 MOVE_BUNDLE_MSG = (
     "supersede cannot move content between bundles; propose a new concept instead"
 )
+RESTRICT_MSG = (
+    "refusing to supersede: destination is less restricted than a superseded concept"
+)
 
 
 def _concept_owner(instance_root: Path, path: Path):
@@ -357,6 +360,19 @@ def apply_proposal(
                 raise ValueError(
                     f"refusing to supersede: {dest} is occupied by {label}"
                 )
+        from portable_context.bundle import restriction_of
+
+        dest_restriction = restriction_of(instance_root, dest, concept_meta)
+        for old_id in old_ids:
+            old_path = _find_by_id(instance_root, old_id)
+            if old_path is None:
+                continue
+            old_meta, _ = split_frontmatter(old_path.read_text(encoding="utf-8"))
+            src_restriction = restriction_of(instance_root, old_path, old_meta)
+            if src_restriction.blocked or not dest_restriction.at_least_as_restricted_as(
+                src_restriction
+            ):
+                raise ValueError(RESTRICT_MSG)
         dest.parent.mkdir(parents=True, exist_ok=True)
         archive = instance_root / "archive"
         archive.mkdir(parents=True, exist_ok=True)

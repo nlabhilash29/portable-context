@@ -248,15 +248,19 @@ def collect_dest_symlinks(dest: Path) -> list[Path]:
     return out
 
 
-def refuse_symlinks(root: Path, *, dest: Path | None = None) -> None:
+def refuse_symlinks(
+    root: Path, *, dest: Path | None = None, contents: bool = True
+) -> None:
     """Refuse to operate if any symlink exists in the instance or dest write targets.
 
     Checks ``is_symlink()`` on the unresolved root/dest and their ancestors
-    before any ``resolve()``, then walks contents without following links.
+    before any ``resolve()``, then walks contents without following links
+    unless ``contents`` is false (path + ancestors only).
     """
     root = Path(root).expanduser()
     found = _symlink_components(root)
-    found.extend(collect_symlinks(root))
+    if contents:
+        found.extend(collect_symlinks(root))
     if dest is not None:
         found.extend(collect_dest_symlinks(Path(dest)))
     seen: set[str] = set()
@@ -344,17 +348,6 @@ def is_loose_project_file(root: Path, path: Path) -> bool:
     )
 
 
-def owning_project_slug(
-    root: Path, path: Path, meta: dict[str, Any] | None = None
-) -> str | None:
-    """Path bundle, else the concept's ``project:`` tag (outside ``projects/``)."""
-    slug = project_slug_for(root, path)
-    if slug:
-        return slug
-    tagged = str((meta or {}).get("project") or "").strip()
-    return tagged or None
-
-
 class OwnerKind(str, Enum):
     SHARED = "shared"
     BUNDLE = "bundle"
@@ -389,6 +382,58 @@ def owner_of(
     if not is_valid_folder_slug(tagged):
         return ConceptOwner(OwnerKind.HIDDEN)
     return ConceptOwner(OwnerKind.BUNDLE, tagged)
+
+
+@dataclass(frozen=True)
+class Restriction:
+    """Serving restriction of a concept path. Higher restriction cannot move down."""
+
+    hidden: bool = False
+    ignored: bool = False
+    denied: bool = False
+    exportable: bool = True
+
+    @property
+    def blocked(self) -> bool:
+        return self.hidden or self.ignored or self.denied
+
+    def at_least_as_restricted_as(self, other: Restriction) -> bool:
+        if other.hidden and not self.hidden:
+            return False
+        if other.ignored and not self.ignored:
+            return False
+        if other.denied and not self.denied:
+            return False
+        if not other.exportable and self.exportable:
+            return False
+        return True
+
+
+def restriction_of(
+    root: Path, path: Path, frontmatter: dict[str, Any] | None = None
+) -> Restriction:
+    """Same predicates the serving path uses: HIDDEN, ignore, deny, exportability."""
+    owner = owner_of(root, path, frontmatter)
+    hidden = owner.kind is OwnerKind.HIDDEN
+    ignored = is_path_ignored(root, path)
+    denied = False
+    exportable = True
+    slug = owner.slug if owner.kind is OwnerKind.BUNDLE else project_slug_for(root, path)
+    if slug:
+        if is_denied_slug(root, slug):
+            denied = True
+        if bundle_is_ignored(root, slug):
+            ignored = True
+        if owner.kind is OwnerKind.BUNDLE:
+            try:
+                exportable = is_exportable(load_manifest(root, slug))
+            except BundleError:
+                exportable = False
+    if hidden or ignored or denied:
+        exportable = False
+    return Restriction(
+        hidden=hidden, ignored=ignored, denied=denied, exportable=exportable
+    )
 
 
 def invalid_project_folders(root: Path) -> list[Path]:
@@ -1490,26 +1535,40 @@ def detect_context_file(folder: Path) -> Path | None:
     return None
 
 
+def resolve_import_source(path: Path) -> Path:
+    """Refuse if ``path`` or an ancestor is a symlink, then resolve."""
+    raw = Path(path).expanduser()
+    refuse_symlinks(raw, contents=False)
+    return raw.resolve()
+
+
 def parse_import_map(values: list[str], base: Path) -> dict[str, Path]:
     """Parse ``--map slug=path`` flags or a YAML mapping file."""
     mapping: dict[str, Path] = {}
-    base = Path(base).expanduser().resolve()
+    base = resolve_import_source(Path(base).expanduser())
     for raw in values:
         candidate = Path(raw).expanduser()
+        if candidate.suffix.lower() in {".yaml", ".yml"}:
+            refuse_symlinks(candidate, contents=False)
         if candidate.is_file() and candidate.suffix.lower() in {".yaml", ".yml"}:
             data = yaml.safe_load(candidate.read_text(encoding="utf-8")) or {}
             if not isinstance(data, dict):
                 raise BundleError(f"{candidate}: --map file must be a slug: path mapping")
             for slug, path in data.items():
                 key = _require_folder_slug(str(slug).strip())
-                mapping[key] = (base / str(path)).resolve() if not Path(str(path)).is_absolute() else Path(str(path)).resolve()
+                mapped = Path(str(path)).expanduser()
+                mapping[key] = resolve_import_source(
+                    mapped if mapped.is_absolute() else base / mapped
+                )
             continue
         if "=" not in raw:
             raise BundleError(f"invalid --map {raw!r}; use slug=path or a YAML file")
         slug, _, path_s = raw.partition("=")
         key = _require_folder_slug(slug.strip())
         path = Path(path_s).expanduser()
-        mapping[key] = path.resolve() if path.is_absolute() else (base / path).resolve()
+        mapping[key] = resolve_import_source(
+            path if path.is_absolute() else base / path
+        )
     return mapping
 
 
@@ -1604,7 +1663,7 @@ def plan_imports(
     instance_root: Path | None = None,
 ) -> list[ImportPlan]:
     """Turn any folder layout into planned project bundles (no writes)."""
-    source = Path(source).expanduser().resolve()
+    source = resolve_import_source(source)
     extra = extra if extra is not None else []
     scan_root = Path(instance_root).expanduser().resolve() if instance_root else source
     if not source.is_dir():
@@ -1612,7 +1671,9 @@ def plan_imports(
     plans: list[ImportPlan] = []
     if mapping:
         for map_slug, map_path in mapping.items():
-            plans.append(_plan_one(map_path, map_slug, extra, scan_root))
+            plans.append(
+                _plan_one(resolve_import_source(map_path), map_slug, extra, scan_root)
+            )
         _reject_duplicate_slugs(plans)
         return plans
     if slug:

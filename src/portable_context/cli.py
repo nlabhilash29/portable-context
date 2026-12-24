@@ -259,8 +259,10 @@ def import_cmd(
     from portable_context.scan import load_extra_patterns
 
     root = _instance_path(Path(instance_path) if instance_path else None)
-    src = Path(source).expanduser().resolve()
+    from portable_context.bundle import resolve_import_source
+
     try:
+        src = resolve_import_source(Path(source))
         mapping = parse_import_map(list(maps), src) if maps else None
         extra = load_extra_patterns(root)
         plans = plan_imports(

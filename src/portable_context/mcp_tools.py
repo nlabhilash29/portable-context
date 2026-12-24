@@ -19,6 +19,7 @@ from portable_context.bundle import (
     project_slug_for,
     refuse_symlinks,
     render_bundle_markdown,
+    restriction_of,
     safe_read_bundle_file,
     visible_attach,
 )
@@ -101,9 +102,9 @@ def _allowed_slugs(
 
 
 def _concept_visible(root: Path, concept: Concept, allowed: set[str] | None) -> bool:
-    owner = owner_of(root, concept.path, concept.meta)
-    if owner.kind is OwnerKind.HIDDEN:
+    if restriction_of(root, concept.path, concept.meta).blocked:
         return False
+    owner = owner_of(root, concept.path, concept.meta)
     if owner.kind is OwnerKind.SHARED:
         return True
     if allowed is None or not owner.slug:

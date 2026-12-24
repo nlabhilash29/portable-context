@@ -65,23 +65,17 @@ def compile_core(instance: Instance) -> str:
     max_bytes = int(cfg.get("core_max_bytes") or CORE_MAX_BYTES_DEFAULT)
 
     from portable_context.bundle import (
-        OwnerKind,
-        bundle_omitted_from_export,
         filter_index_line,
         hidden_core_tokens,
         is_path_ignored,
-        owner_of,
+        restriction_of,
     )
 
     active = [c for c in instance.concepts if _active(c)]
     visible: list[Concept] = []
     for concept in active:
-        owner = owner_of(instance.root, concept.path, concept.meta)
-        if owner.kind is OwnerKind.HIDDEN:
-            continue
-        if owner.kind is OwnerKind.BUNDLE and owner.slug and bundle_omitted_from_export(
-            instance.root, owner.slug
-        ):
+        restriction = restriction_of(instance.root, concept.path, concept.meta)
+        if restriction.blocked or not restriction.exportable:
             continue
         visible.append(concept)
     active = visible

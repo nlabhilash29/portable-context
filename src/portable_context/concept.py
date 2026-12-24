@@ -163,13 +163,11 @@ def load_concepts(root: Path) -> list[Concept]:
     root = Path(root).expanduser().resolve()
     from portable_context.bundle import (
         OwnerKind,
-        bundle_is_ignored,
         bundle_is_safe,
         has_symlink_ancestor,
-        is_denied_slug,
-        is_path_ignored,
         owner_of,
         project_slug_for,
+        restriction_of,
     )
 
     concepts: list[Concept] = []
@@ -197,31 +195,21 @@ def load_concepts(root: Path) -> list[Concept]:
                 file=sys.stderr,
             )
             continue
-        if is_path_ignored(root, resolved):
-            continue
-        if owner_of(root, resolved).kind is OwnerKind.HIDDEN:
+        if restriction_of(root, resolved).blocked:
             continue
         slug = project_slug_for(root, resolved)
-        if slug and is_denied_slug(root, slug):
-            continue
         if slug and not bundle_is_safe(root, slug):
             continue
         concept = parse_concept(path, strict=True)
         if not concept:
             continue
-        owner = owner_of(root, resolved, concept.meta)
-        if owner.kind is OwnerKind.HIDDEN:
+        if restriction_of(root, resolved, concept.meta).blocked:
             continue
-        if owner.kind is OwnerKind.BUNDLE:
-            slug = owner.slug
-            if not slug:
-                continue
-            if is_denied_slug(root, slug):
-                continue
-            if slug and bundle_is_ignored(root, slug):
-                continue
-            if not bundle_is_safe(root, slug):
-                continue
+        owner = owner_of(root, resolved, concept.meta)
+        if owner.kind is OwnerKind.BUNDLE and owner.slug and not bundle_is_safe(
+            root, owner.slug
+        ):
+            continue
         concepts.append(concept)
     return concepts
 
