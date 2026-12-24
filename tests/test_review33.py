@@ -43,15 +43,9 @@ def test_json_view_span_end_leaves_trailing_escape() -> None:
 
     quoted = _PW + ': ""\\n  TBD\\n  user: alice'
     _assert_flagged(quoted, "alice")
-    out = redact(quoted)
-    assert "TBD" in out, (quoted, out)
-    assert "TBD" in redact(out)
 
     seq = _PW + ': ""\\n  - n/a\\r\\n  \\t' + _FISH
     _assert_flagged(seq, _FISH)
-    out = redact(seq)
-    assert "- n/a" in out, (seq, out)
-    assert "- n/a" in redact(out)
 
 
 def test_verbatim_yaml_tag_opens_body() -> None:

@@ -94,6 +94,9 @@ _AUTH_KEY = r"authorization"
 _REDACTED_PLACEHOLDER_RE = re.compile(
     r"^\[REDACTED:[a-z0-9_]+(?::[a-z0-9_]+)*\]$"
 )
+_REDACTED_ANYWHERE_RE = re.compile(
+    r"\[REDACTED:[a-z0-9_]+(?::[a-z0-9_]+)*\]"
+)
 _YAML_NODE_PROP_RE = re.compile(
     r"[&*][A-Za-z0-9_-]+|!!?[A-Za-z0-9_-]+|!<[^>\s]+>"
 )
@@ -885,6 +888,33 @@ def _is_yaml_node_props_only(tail: str) -> bool:
     return bool(parts) and all(_YAML_NODE_PROP_RE.fullmatch(p) for p in parts)
 
 
+def _strip_leading_yaml_props(tail: str) -> str:
+    parts = tail.split()
+    i = 0
+    while i < len(parts) and _YAML_NODE_PROP_RE.fullmatch(parts[i]):
+        i += 1
+    return " ".join(parts[i:])
+
+
+def _tail_opens_body(tail: str, *, fullkey: str, quoted: bool) -> bool:
+    """Open a multiline body for empty, placeholder, skip, or prop-prefixed tails."""
+    if not tail:
+        return True
+    if _is_yaml_node_props_only(tail) or _is_body_placeholder_or_fence(tail):
+        return True
+    if _is_body_placeholder_or_fence(_body_line_core(tail)):
+        return True
+    if _password_skip_kind(tail, fullkey=fullkey, quoted=quoted) is not None:
+        return True
+    rest = _strip_leading_yaml_props(tail)
+    if rest != tail:
+        return _tail_opens_body(rest, fullkey=fullkey, quoted=quoted)
+    first = re.split(r"[ \t]+|\\[nrt]", tail, maxsplit=1)[0]
+    if first and first != tail:
+        return _tail_opens_body(first, fullkey=fullkey, quoted=quoted)
+    return False
+
+
 def _digit_run_is_cred(token: str) -> bool:
     """True for a 6–8 digit run bounded by non-alphanumerics.
 
@@ -1095,11 +1125,62 @@ def _looks_like_continued_value(stripped: str) -> bool:
     return any(_word_is_credential_like(part) for part in parts)
 
 
+def _run_has_leftover_cred(raw: str) -> bool:
+    """True when a leftover token (glued or split) is credential-like.
+
+    Own ``[REDACTED:…]`` markers are peeled first so a second pass does not
+    treat ``null\\n[REDACTED:…]`` as leftover just because the marker is mixed-case.
+    The glued run is then judged as 5adff07 did (including a leading ``\\t``).
+    """
+    peeled = _REDACTED_ANYWHERE_RE.sub("", raw)
+    stripped_tok = peeled.strip().strip("'\"").lstrip(":=").strip().rstrip(".,;")
+    redacted_tok = _lstrip_json_ws_escapes(stripped_tok)
+    if (
+        not stripped_tok
+        or _is_placeholder_secret(raw)
+        or _is_placeholder_secret(stripped_tok)
+        or _is_placeholder_secret(redacted_tok)
+        or _REDACTED_PLACEHOLDER_RE.fullmatch(raw.strip().rstrip(".,;"))
+        or _REDACTED_PLACEHOLDER_RE.fullmatch(stripped_tok)
+        or _REDACTED_PLACEHOLDER_RE.fullmatch(redacted_tok)
+        or _alnum_core(redacted_tok).upper().startswith("REDACTED:")
+    ):
+        return False
+    opt_parts = _dash_option_parts(peeled) or _dash_option_parts(raw)
+    if opt_parts is not None:
+        name, val = opt_parts
+        return _cli_option_is_leftover_cred(name, val)
+    stripped = _strip_leftover_token(peeled)
+    return bool(stripped and _word_is_credential_like(stripped))
+
+
+def _json_ws_pieces(raw: str, origin: int) -> list[tuple[int, str]]:
+    """Split a glued leftover run on literal ``\\n`` / ``\\r`` / ``\\t``."""
+    pieces: list[tuple[int, str]] = []
+    k = 0
+    i = 0
+    n = len(raw)
+    while i < n:
+        if raw[i] == "\\" and i + 1 < n and raw[i + 1] in "nrt":
+            if i > k:
+                pieces.append((origin + k, raw[k:i]))
+            i += 2
+            k = i
+            continue
+        i += 1
+    if k < n:
+        pieces.append((origin + k, raw[k:]))
+    return pieces
+
+
 def _line_cred_starts(text: str, line_start: int, line_end: int) -> list[int]:
     """Starts of credential-like tokens on one physical line. One pass.
 
     Callers must cache by line-start offset in this piece, never ``id(line)``
     or ``len(line)``: those collide across files and miss secrets.
+
+    Splitting on JSON ``\\n`` / ``\\r`` / ``\\t`` may only add detections: the
+    glued run is judged as before, then each piece, and the union is kept.
     """
     if line_end > line_start and text[line_end - 1] == "\r":
         line_end -= 1
@@ -1119,43 +1200,19 @@ def _line_cred_starts(text: str, line_start: int, line_end: int) -> list[int]:
         if ch in _BETWEEN_TOKENS:
             pos += 1
             continue
-        # JSON ``\\n`` / ``\\r`` / ``\\t`` is a line break, not token glue.
-        if pos + 1 < line_end and ch == "\\" and text[pos + 1] in "nrt":
-            pos += 2
-            continue
         j = pos
         while j < line_end and not _is_token_stop(text[j]):
-            if text[j] == "\\" and j + 1 < line_end and text[j + 1] in "nrt":
-                break
             j += 1
         if j == pos:
             pos += 1
             continue
         raw_tok = text[pos:j]
-        # Own placeholders are mixed-case; they are not leftover secrets.
-        # A glued ``:`` / ``=`` in front still counts as the placeholder.
-        stripped_tok = raw_tok.strip().strip("'\"").lstrip(":=").strip().rstrip(".,;")
-        redacted_tok = _lstrip_json_ws_escapes(stripped_tok)
-        if (
-            _is_placeholder_secret(raw_tok)
-            or _is_placeholder_secret(stripped_tok)
-            or _REDACTED_PLACEHOLDER_RE.fullmatch(raw_tok.strip().rstrip(".,;"))
-            or _REDACTED_PLACEHOLDER_RE.fullmatch(stripped_tok)
-            or _REDACTED_PLACEHOLDER_RE.fullmatch(redacted_tok)
-            or _alnum_core(redacted_tok).upper().startswith("REDACTED:")
-        ):
-            pos = j
-            continue
-        opt_parts = _dash_option_parts(raw_tok)
-        if opt_parts is not None:
-            name, val = opt_parts
-            if _cli_option_is_leftover_cred(name, val):
-                starts.append(pos)
-            pos = j
-            continue
-        stripped = _strip_leftover_token(raw_tok)
-        if stripped and _word_is_credential_like(stripped):
+        if _run_has_leftover_cred(raw_tok):
             starts.append(pos)
+        else:
+            for pstart, piece in _json_ws_pieces(raw_tok, pos):
+                if piece and _run_has_leftover_cred(piece):
+                    starts.append(pstart)
         pos = j
     return starts
 
@@ -1527,19 +1584,10 @@ def _password_multiline_spans(text: str) -> list[tuple[int, int, str]]:
             tail = (m.group("tail") or "").strip()
             if tail.endswith("\\"):
                 tail = tail[:-1].rstrip()
-            if _is_yaml_node_props_only(tail):
-                tail = ""
             quoted = bool(tail) and tail[0] in {"'", '"'} and tail[-1:] == tail[0]
-            open_body = (
-                not tail
-                or m.group("block") is not None
-                or _is_body_placeholder_or_fence(tail)
-                or _password_skip_kind(
-                    tail, fullkey=m.group("fullkey") or "", quoted=quoted
-                )
-                is not None
-            )
-            if open_body:
+            if m.group("block") is not None or _tail_opens_body(
+                tail, fullkey=m.group("fullkey") or "", quoted=quoted
+            ):
                 stack.append(
                     _OpenBody(
                         _key_column(text[ls:le]),
