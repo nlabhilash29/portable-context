@@ -11,8 +11,11 @@ from typing import Any
 
 from portable_context.concept import split_frontmatter
 from portable_context.inbox import (
+    PRESERVE_ON_UPDATE,
     BlockedProjectError,
     _archive_proposal,
+    _concept_meta,
+    _find_by_id,
     apply_proposal,
     list_inbox,
 )
@@ -60,18 +63,76 @@ def near_identical(
     return a == b
 
 
-def _existing_concepts(root: Path) -> tuple[dict[str, tuple[str, str]], list[tuple[str, str]]]:
+INBOX_ONLY_FIELDS = frozenset(
+    {"review", "harness", "action", "session_id", "privacy_guess", "source_span"}
+)
+# apply_proposal always rewrites updated_at; that alone is not a content change.
+_SNAPSHOT_SKIP = INBOX_ONLY_FIELDS | {"updated_at"}
+
+
+def _existing_texts(root: Path) -> list[tuple[str, str]]:
     from portable_context.concept import iter_on_disk_concepts
 
-    by_id: dict[str, tuple[str, str]] = {}
-    texts: list[tuple[str, str]] = []
-    for concept in iter_on_disk_concepts(root):
-        title, body = concept.title or "", concept.body or ""
-        texts.append((title, body))
-        ident = (concept.id or "").strip()
-        if ident:
-            by_id[ident] = (title, body)
-    return by_id, texts
+    return [(concept.title or "", concept.body or "") for concept in iter_on_disk_concepts(root)]
+
+
+def _concept_snapshot(meta: dict[str, Any], body: str) -> tuple[dict[str, Any], str]:
+    cleaned = {k: v for k, v in meta.items() if k not in _SNAPSHOT_SKIP}
+    if not cleaned.get("sources"):
+        cleaned.pop("sources", None)
+    return cleaned, body or ""
+
+
+def _preview_merge(
+    old_meta: dict[str, Any],
+    old_body: str,
+    proposal_meta: dict[str, Any],
+    proposal_body: str,
+    ident: str,
+) -> tuple[dict[str, Any], str]:
+    """Same overlay as ``apply_proposal`` without writing or bumping ``updated_at``."""
+    concept_meta = _concept_meta(proposal_meta, update=True)
+    merged = dict(old_meta)
+    for key, value in concept_meta.items():
+        if key in PRESERVE_ON_UPDATE and key not in proposal_meta:
+            continue
+        if key in {"id", "updated_at"}:
+            continue
+        merged[key] = value
+    sources = list(old_meta.get("sources") or [])
+    for src in concept_meta.get("sources") or []:
+        if src not in sources:
+            sources.append(src)
+    if old_meta.get("sources") or concept_meta.get("sources"):
+        merged["sources"] = sources
+    merged["id"] = old_meta.get("id") or ident
+    if str(merged.get("status") or "") in {"draft", "pending"}:
+        merged["status"] = "active"
+    return merged, proposal_body or old_body
+
+
+def _is_consumed_duplicate(
+    root: Path,
+    meta: dict[str, Any],
+    body: str,
+    existing_texts: list[tuple[str, str]],
+) -> bool:
+    """True when applying would change nothing. Supersede is never a duplicate."""
+    action = str(meta.get("action") or "add").strip() or "add"
+    if action == "supersede":
+        return False
+    ident = str(meta.get("id") or "").strip()
+    existing = _find_by_id(root, ident) if ident else None
+    if existing is not None:
+        old_meta, old_body = split_frontmatter(existing.read_text(encoding="utf-8"))
+        merged_meta, merged_body = _preview_merge(old_meta, old_body, meta, body, ident)
+        return _concept_snapshot(merged_meta, merged_body) == _concept_snapshot(
+            old_meta, old_body
+        )
+    if action != "add":
+        return False
+    title = str(meta.get("title") or "")
+    return any(near_identical(title, body, t, b) for t, b in existing_texts)
 
 
 def _proposal_text(path: Path) -> tuple[dict[str, Any], str]:
@@ -235,7 +296,7 @@ def run_sync(
     if commit and (approved or inst_cfg.retention_days is not None):
         require_git_identity(root)
 
-    existing_by_id, existing_texts = _existing_concepts(root)
+    existing_texts = _existing_texts(root)
     extra = load_extra_patterns(root)
     touched: list[Path] = []
     for path in approved:
@@ -247,14 +308,7 @@ def run_sync(
                 "privacy scan failed; refuse to sync:\n" + listing
             )
         title = str(meta.get("title") or "")
-        ident = str(meta.get("id") or "").strip()
-        prior = existing_by_id.get(ident) if ident else None
-        duplicate = (
-            near_identical(title, body, prior[0], prior[1])
-            if prior is not None
-            else any(near_identical(title, body, t, b) for t, b in existing_texts)
-        )
-        if duplicate:
+        if _is_consumed_duplicate(root, meta, body, existing_texts):
             archived = _archive_proposal(root, path)
             result.skipped_dupes.append(archived)
             for item in (archived, path):
@@ -271,8 +325,6 @@ def run_sync(
             continue
         result.applied.append(dest)
         existing_texts.append((title, body))
-        if ident:
-            existing_by_id[ident] = (title, body)
 
     post = scan_tree(root)
     if post:

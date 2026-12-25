@@ -50,8 +50,10 @@ GitHub schedules can be delayed. Cadence more frequent than hourly is refused.
 
 - **No-op** when `context.yaml` is missing (public template / this framework repo).
 - Applies only inbox files with `review: approved`. Pending and rejected stay.
-- Dedupes only when normalized title plus body is exactly equal; an approved
-  duplicate is archived to `inbox/applied` (consumed, same as apply).
+- Dedupes only when applying would change nothing. A supersede is never a
+  duplicate. Same-id add/update is a duplicate only if the merged concept
+  equals the stored one; different-id text equality applies only to `add`.
+  An approved duplicate is archived to `inbox/applied` (consumed, same as apply).
 - Fail-closed privacy scan of the tree **before** apply and **before** commit.
   Any finding refuses the commit.
 - Respects `owner_of` / `restriction_of` / deny_projects (via `apply_proposal`).

@@ -271,6 +271,88 @@ def test_sync_archived_duplicate_does_not_revert_later_edit(tmp_path: Path) -> N
     assert tuesdays not in written
 
 
+def test_sync_applies_core_update_not_duplicate(jordan: Path) -> None:
+    body = "We decided the atlas weekly recap belongs in CORE."
+    first = _approved(
+        jordan,
+        ident="lesson.core-flag",
+        title="Core flag",
+        body=body,
+    )
+    apply_proposal(jordan, first)
+    dest = jordan / "projects" / "atlas" / "knowledge" / "lesson.core-flag.md"
+    before, _ = split_frontmatter(dest.read_text(encoding="utf-8"))
+    assert before.get("core") is not True
+    runner = CliRunner()
+    proposed = runner.invoke(
+        main,
+        [
+            "inbox",
+            "propose",
+            "--path",
+            str(jordan),
+            "--type",
+            "lesson",
+            "--id",
+            "lesson.core-flag",
+            "--title",
+            "Core flag",
+            "--body",
+            "",
+            "--action",
+            "update",
+            "--core",
+            "--project",
+            "atlas",
+        ],
+    )
+    assert proposed.exit_code == 0, proposed.output
+    proposal = Path(proposed.output.strip().splitlines()[-1])
+    assert proposal.is_file()
+    set_review(jordan, proposal.name, "approved")
+    result = run_sync(jordan, commit=False)
+    assert result.skipped_dupes == []
+    assert result.applied
+    after, _ = split_frontmatter(dest.read_text(encoding="utf-8"))
+    assert after.get("core") is True
+    assert body in dest.read_text(encoding="utf-8")
+
+
+def test_sync_supersede_matching_text_is_not_duplicate(jordan: Path) -> None:
+    body = "We decided the atlas naming convention stays as written."
+    first = _approved(
+        jordan,
+        ident="lesson.old-naming",
+        title="Naming",
+        body=body,
+    )
+    apply_proposal(jordan, first)
+    old = jordan / "projects" / "atlas" / "knowledge" / "lesson.old-naming.md"
+    assert old.is_file()
+    propose(
+        jordan,
+        meta={
+            "type": "lesson",
+            "id": "lesson.new-naming",
+            "title": "Naming",
+            "project": "atlas",
+            "review": "approved",
+            "supersedes": ["lesson.old-naming"],
+        },
+        body=body,
+        harness="manual",
+        action="supersede",
+    )
+    result = run_sync(jordan, commit=False)
+    assert result.skipped_dupes == []
+    assert result.applied
+    written = jordan / "projects" / "atlas" / "knowledge" / "lesson.new-naming.md"
+    assert written.is_file()
+    assert body in written.read_text(encoding="utf-8")
+    archived = list((jordan / "archive").rglob("*.md"))
+    assert any("lesson.old-naming" in p.name or "old-naming" in p.read_text(encoding="utf-8") for p in archived)
+
+
 def test_sync_applies_extended_body_for_existing_id(jordan: Path) -> None:
     body = "We decided the warehouse freshness blocker stays at six hours."
     first = _approved(jordan, ident="lesson.extend-me", title="Freshness", body=body)
