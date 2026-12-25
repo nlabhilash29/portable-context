@@ -25,7 +25,6 @@ DEFAULT_WEEKDAY = "mon"
 DEFAULT_MONTHDAY = 1
 DEFAULT_TIMEZONE = "UTC"
 DEFAULT_CADENCE = "daily"
-DEFAULT_DEDUPE_MIN_CHARS = 40
 DEFAULT_MAX_TOTAL = 2 * 1024 * 1024 * 1024
 DEFAULT_MAX_MEMBER = 512 * 1024 * 1024
 DEFAULT_HARNESSES = ("cursor",)
@@ -111,7 +110,6 @@ KNOWN_SYNC = frozenset(
         "weekday",
         "monthday",
         "timezone",
-        "dedupe_min_chars",
     }
 )
 KNOWN_SOURCES_CFG = frozenset(
@@ -212,7 +210,6 @@ class InstanceConfig:
         default_factory=lambda: ScheduleSpec(minute=DEFAULT_SOURCES_MINUTE)
     )
     auto_approve: bool = False
-    dedupe_min_chars: int = DEFAULT_DEDUPE_MIN_CHARS
     harnesses: list[str] = field(default_factory=lambda: list(DEFAULT_HARNESSES))
     default_harness: str = "cursor"
     import_max_total: int = DEFAULT_MAX_TOTAL
@@ -673,14 +670,6 @@ def load_instance_config(root: Path | None) -> InstanceConfig:
         auto_approve=_bool(sync["auto_approve"], "sync.auto_approve")
         if "auto_approve" in sync
         else False,
-        dedupe_min_chars=_int(
-            sync.get("dedupe_min_chars", DEFAULT_DEDUPE_MIN_CHARS),
-            "sync.dedupe_min_chars",
-            lo=1,
-            hi=10_000,
-        )
-        if "dedupe_min_chars" in sync
-        else DEFAULT_DEDUPE_MIN_CHARS,
         harnesses=_parse_harnesses(raw.get("harnesses")),
         default_harness=str(raw.get("default_harness") or "cursor").strip() or "cursor",
         import_max_total=_byte_size(

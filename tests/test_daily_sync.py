@@ -11,7 +11,7 @@ import yaml
 from click.testing import CliRunner
 
 from portable_context.cli import main
-from portable_context.concept import split_frontmatter
+from portable_context.concept import dump_frontmatter, split_frontmatter
 from portable_context.inbox import apply_proposal, propose, set_review
 from portable_context.mcp_tools import propose_update
 from portable_context.sync import SyncError, is_instance_root, run_sync
@@ -208,11 +208,67 @@ def test_sync_dedupes_near_identical(jordan: Path) -> None:
     body = "We decided the warehouse freshness blocker stays at six hours."
     first = _approved(jordan, ident="lesson.dup-a", title="Dup a", body=body)
     apply_proposal(jordan, first)
-    _approved(jordan, ident="lesson.dup-b", title="Dup a", body=body)
+    dup = _approved(jordan, ident="lesson.dup-b", title="Dup a", body=body)
     result = run_sync(jordan, commit=False)
     assert result.applied == []
     assert result.skipped_dupes
+    assert "duplicate(s) archived" in result.message
+    assert not dup.exists()
+    archived = result.skipped_dupes[0]
+    assert archived.is_file()
+    assert archived.parent == jordan / "inbox" / "applied"
     assert not (jordan / "projects" / "atlas" / "knowledge" / "lesson.dup-b.md").exists()
+
+
+def test_sync_archived_duplicate_does_not_revert_later_edit(tmp_path: Path) -> None:
+    from portable_context.initcmd import init_instance
+
+    root = init_instance(dest=tmp_path / "inst")
+    atlas = root / "projects" / "atlas"
+    atlas.mkdir(parents=True)
+    (atlas / "context.md").write_text("# Atlas\n", encoding="utf-8")
+    _git_init(root)
+    tuesdays = "We decided standup stays on Tuesdays for the atlas crew."
+    first = _approved(
+        root,
+        ident="lesson.standup-day",
+        title="Standup day",
+        body=tuesdays,
+    )
+    apply_proposal(root, first)
+    dest = root / "projects" / "atlas" / "knowledge" / "lesson.standup-day.md"
+    assert dest.is_file()
+    dup = _approved(
+        root,
+        ident="lesson.standup-day",
+        title="Standup day",
+        body=tuesdays,
+    )
+    first_sync = run_sync(root, commit=True)
+    assert first_sync.applied == []
+    assert first_sync.skipped_dupes
+    assert first_sync.committed is True
+    assert "duplicate(s) archived" in first_sync.message
+    assert not dup.exists()
+    archived = first_sync.skipped_dupes[0]
+    assert archived.is_file()
+    assert archived.parent == root / "inbox" / "applied"
+    names = subprocess.run(
+        ["git", "-C", str(root), "show", "--name-only", "--pretty=format:", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert archived.name in names
+    thursdays = "We decided standup moves to Thursdays for the atlas crew."
+    meta, _old = split_frontmatter(dest.read_text(encoding="utf-8"))
+    dest.write_text(dump_frontmatter(meta, thursdays), encoding="utf-8")
+    second = run_sync(root, commit=False)
+    assert second.applied == []
+    assert second.skipped_dupes == []
+    written = dest.read_text(encoding="utf-8")
+    assert thursdays in written
+    assert tuesdays not in written
 
 
 def test_sync_applies_extended_body_for_existing_id(jordan: Path) -> None:

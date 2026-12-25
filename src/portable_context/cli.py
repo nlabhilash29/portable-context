@@ -766,7 +766,7 @@ def _run_sync_cli(instance_path: str | None, no_commit: bool, project: str | Non
     for dest in result.applied:
         click.echo(f"  applied {dest}")
     for path in result.skipped_dupes:
-        click.echo(f"  skipped duplicate {path.name}")
+        click.echo(f"  archived duplicate {path.name}")
     for path, reason in result.skipped_blocked:
         click.echo(f"  skipped {path.name}: {reason}")
     for path, reason in result.failed:

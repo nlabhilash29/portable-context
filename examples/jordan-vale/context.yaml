@@ -32,7 +32,6 @@ sync:
   weekday: mon
   monthday: 1
   timezone: UTC
-  dedupe_min_chars: 40
 sources:
   cadence: daily
   hour: 7

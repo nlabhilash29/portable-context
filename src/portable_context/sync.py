@@ -10,7 +10,12 @@ from pathlib import Path
 from typing import Any
 
 from portable_context.concept import split_frontmatter
-from portable_context.inbox import BlockedProjectError, apply_proposal, list_inbox
+from portable_context.inbox import (
+    BlockedProjectError,
+    _archive_proposal,
+    apply_proposal,
+    list_inbox,
+)
 from portable_context.scan import load_extra_patterns, scan_proposal_text, scan_tree
 
 REVIEW_APPROVED = "approved"
@@ -46,11 +51,8 @@ def near_identical(
     a_body: str,
     b_title: str,
     b_body: str,
-    *,
-    min_chars: int = 40,
 ) -> bool:
     """True when normalized title plus body is exactly equal."""
-    del min_chars
     a = _norm_text(f"{a_title}\n{a_body}")
     b = _norm_text(f"{b_title}\n{b_body}")
     if not a or not b:
@@ -247,17 +249,17 @@ def run_sync(
         title = str(meta.get("title") or "")
         ident = str(meta.get("id") or "").strip()
         prior = existing_by_id.get(ident) if ident else None
-        if prior is not None:
-            if near_identical(
-                title, body, prior[0], prior[1], min_chars=inst_cfg.dedupe_min_chars
-            ):
-                result.skipped_dupes.append(path)
-                continue
-        elif any(
-            near_identical(title, body, t, b, min_chars=inst_cfg.dedupe_min_chars)
-            for t, b in existing_texts
-        ):
-            result.skipped_dupes.append(path)
+        duplicate = (
+            near_identical(title, body, prior[0], prior[1])
+            if prior is not None
+            else any(near_identical(title, body, t, b) for t, b in existing_texts)
+        )
+        if duplicate:
+            archived = _archive_proposal(root, path)
+            result.skipped_dupes.append(archived)
+            for item in (archived, path):
+                if item not in touched:
+                    touched.append(item)
             continue
         try:
             dest = apply_proposal(root, path, touched=touched)
@@ -289,7 +291,7 @@ def run_sync(
     if n or d or pruned or blocked or failed:
         message = f"pctx sync: apply {n} approved inbox proposal(s)"
         if d:
-            message += f" ({d} near-duplicate skipped)"
+            message += f" ({d} duplicate(s) archived)"
         if blocked:
             message += f" ({blocked} denied or hidden skipped)"
         if failed:
@@ -300,6 +302,6 @@ def run_sync(
         message = "sync: no approved inbox proposals"
     result.message = message
     result.staged = list(touched)
-    if commit and (n or pruned):
+    if commit and (n or d or pruned):
         result.committed = _commit_paths(root, message, touched)
     return result

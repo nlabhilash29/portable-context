@@ -296,7 +296,6 @@ and the matching GitHub UTC cron. Unknown keys/values fail closed.
 | `sync.monthday` | `1` | 1–28 (monthly; named cadences only) | `15` |
 | `sync.timezone` | `UTC` | IANA name (named cadences only; `cron:` is always UTC) | `America/New_York` |
 | `sync.auto_approve` | `false` | YAML boolean `true` \| `false` (quoted `"true"` is refused) | `false` |
-| `sync.dedupe_min_chars` | `40` | integer ≥ 1 | `80` |
 | `sources.cadence` | `daily` | same vocabulary as `sync.cadence` | `daily` |
 | `sources.hour` / `.minute` / `.weekday` / `.monthday` / `.timezone` | `7` / `20` / `mon` / `1` / `UTC` | same ranges as `sync.*` | `--minute 20` |
 | `harnesses` | `cursor` enabled (`claude-code` off) | mapping `{name: {enabled, scope}}` or a list of names | `[cursor, claude-code]` |

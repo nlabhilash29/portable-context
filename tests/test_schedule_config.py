@@ -129,6 +129,12 @@ def test_unknown_config_keys_fail_closed(tmp_path: Path) -> None:
     cfg_path.write_text(yaml.safe_dump(data), encoding="utf-8")
     with pytest.raises(ConfigError, match="unknown sync key"):
         load_instance_config(root)
+    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    del data["sync"]["not_a_real_knob"]
+    data["sync"]["dedupe_min_chars"] = 40
+    cfg_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match="unknown sync key"):
+        load_instance_config(root)
 
 
 def test_scan_cannot_disable_detectors(jordan: Path, tmp_path: Path) -> None:
@@ -405,7 +411,7 @@ def test_schedule_preserves_yaml_comments(tmp_path: Path) -> None:
     flow = (
         prefix
         + "\nsync: {cadence: daily, hour: 7, minute: 17, weekday: mon, "
-        + "monthday: 1, timezone: UTC, auto_approve: false, dedupe_min_chars: 40}\n"
+        + "monthday: 1, timezone: UTC, auto_approve: false}\n"
         + "sources:\n"
         + rest_after
     )
