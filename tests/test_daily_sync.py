@@ -353,6 +353,32 @@ def test_sync_supersede_matching_text_is_not_duplicate(jordan: Path) -> None:
     assert any("lesson.old-naming" in p.name or "old-naming" in p.read_text(encoding="utf-8") for p in archived)
 
 
+def test_sync_trailing_whitespace_is_duplicate(jordan: Path) -> None:
+    body = "We decided trailing whitespace is not a new concept."
+    first = _approved(
+        jordan,
+        ident="lesson.trail-ws",
+        title="Trail ws",
+        body=body,
+    )
+    apply_proposal(jordan, first)
+    dest = jordan / "projects" / "atlas" / "knowledge" / "lesson.trail-ws.md"
+    before = dest.read_text(encoding="utf-8")
+    padded = _approved(
+        jordan,
+        ident="lesson.trail-ws",
+        title="Trail ws",
+        body=body,
+        action="update",
+    )
+    padded.write_text(padded.read_text(encoding="utf-8").rstrip("\n") + "\n\n\n", encoding="utf-8")
+    result = run_sync(jordan, commit=False)
+    assert result.applied == []
+    assert result.skipped_dupes
+    assert not padded.exists()
+    assert dest.read_text(encoding="utf-8") == before
+
+
 def test_sync_applies_extended_body_for_existing_id(jordan: Path) -> None:
     body = "We decided the warehouse freshness blocker stays at six hours."
     first = _approved(jordan, ident="lesson.extend-me", title="Freshness", body=body)

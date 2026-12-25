@@ -626,12 +626,15 @@ def run_sources(
             files = iter_session_files(entry.root_path(), allowed)
         except SourcesError:
             raise
-        new_seen = list(entry.seen)
+        live_tokens = {_file_token(path) for path in files}
+        new_seen = [token for token in entry.seen if token in live_tokens]
+        seen_set = set(new_seen)
+        processed = False
         for path in files:
             if not source_still_listed(root, entry.id):
                 break
             token = _file_token(path)
-            if token in entry.seen:
+            if token in seen_set:
                 continue
             raw = read_source_text(path, allowed)
             if not source_still_listed(root, entry.id):
@@ -678,8 +681,12 @@ def run_sources(
             if items and kept == 0:
                 continue
             new_seen.append(token)
-            entry.seen = new_seen[-400:]
+            seen_set.add(token)
+            processed = True
+        if processed:
             entry.last_run = now
+        if new_seen != list(entry.seen):
+            entry.seen = new_seen
             if source_still_listed(root, entry.id):
                 progress[entry.id] = entry
     merge_entry_progress(root, progress)

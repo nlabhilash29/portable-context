@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from portable_context.concept import split_frontmatter
+from portable_context.concept import normalize_body, split_frontmatter
 from portable_context.inbox import (
     PRESERVE_ON_UPDATE,
     BlockedProjectError,
@@ -80,7 +80,7 @@ def _concept_snapshot(meta: dict[str, Any], body: str) -> tuple[dict[str, Any], 
     cleaned = {k: v for k, v in meta.items() if k not in _SNAPSHOT_SKIP}
     if not cleaned.get("sources"):
         cleaned.pop("sources", None)
-    return cleaned, body or ""
+    return cleaned, normalize_body(body)
 
 
 def _preview_merge(

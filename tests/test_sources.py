@@ -457,3 +457,42 @@ def test_long_llm_id_keeps_digest_across_sessions(
     assert id_b.endswith("-" + _item_id_hash("b.jsonl:1:11", body))
     assert len(id_a) == 80
     assert len(id_b) == 80
+
+
+def test_sources_seen_keeps_more_than_400_files(
+    jordan: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "sess"
+    root.mkdir()
+    n = 401
+    for i in range(n):
+        (root / f"s{i:04d}.jsonl").write_text(
+            _session_jsonl("We decided this session is durable."),
+            encoding="utf-8",
+        )
+    add_source(jordan, tool="claude-code", root=root, project="atlas", ident="many-seen")
+
+    def fake(_text: str, **kwargs: object) -> list[dict]:
+        token = str(kwargs.get("seen") or "x")
+        slug = token.split(":")[0].removesuffix(".jsonl")
+        return [
+            {
+                "type": "lesson",
+                "id": f"lesson.tok-{slug}",
+                "title": "Tok",
+                "body": "We decided this session is durable.",
+                "project": "atlas",
+                "status": "pending",
+                "privacy": "instance_only",
+                "generated": True,
+                "verified": False,
+            }
+        ]
+
+    monkeypatch.setattr(sources_mod, "summarize_session", fake)
+    first = run_sources(jordan)
+    assert len(first.written) == n
+    assert len(load_entries(jordan)[0].seen) == n
+    second = run_sources(jordan)
+    assert second.written == []
+    assert len(load_entries(jordan)[0].seen) == n
