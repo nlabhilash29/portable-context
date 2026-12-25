@@ -29,6 +29,26 @@ DEFAULT_BUDGETS = {
     "agents_max_bytes": 32768,
 }
 
+
+def instance_default_budgets(root: Path | None = None) -> dict[str, int]:
+    out = dict(DEFAULT_BUDGETS)
+    if root is None:
+        return out
+    from portable_context.config import load_instance_config
+
+    cfg = load_instance_config(root)
+    out["context_max_bytes"] = cfg.context_max_bytes
+    out["knowledge_max_bytes"] = cfg.knowledge_max_bytes
+    out["export_max_bytes"] = cfg.export_max_bytes
+    out["agents_max_bytes"] = cfg.agents_max_bytes
+    return out
+
+
+def _chatgpt_project_cap(root: Path) -> int:
+    from portable_context.config import load_instance_config
+
+    return load_instance_config(root).chatgpt_project_max_chars
+
 # OpenAI has not published a ChatGPT *project* instructions character cap
 # (as of 2026-12). Global custom instructions stay on compile.chatgpt_max_chars.
 # 8000 is a conservative planning ceiling for the project-instructions file.
@@ -1385,11 +1405,12 @@ def render_bundle_markdown(
                         omitted_attached += 1
                         continue
                 seen.append(extra)
+    defaults = instance_default_budgets(root)
     export_caps = [
-        load_manifest(root, s).budgets.get("export_max_bytes", DEFAULT_BUDGETS["export_max_bytes"])
+        load_manifest(root, s).budgets.get("export_max_bytes", defaults["export_max_bytes"])
         for s in slugs
     ]
-    cap = max_bytes if max_bytes is not None else min(export_caps, default=DEFAULT_BUDGETS["export_max_bytes"])
+    cap = max_bytes if max_bytes is not None else min(export_caps, default=defaults["export_max_bytes"])
     # Header lists every embedded slug, attached bundles included, so privacy
     # refuse can find host-project copies deterministically.
     names = ", ".join(seen)
@@ -1479,8 +1500,9 @@ def _plan_files_folder(
     mark_private: bool = False,
 ) -> list[tuple[str, str]]:
     planned: list[tuple[str, str]] = []
+    defaults = instance_default_budgets(root)
     cap = max_bytes if max_bytes is not None else load_manifest(root, slug).budgets.get(
-        "knowledge_max_bytes", DEFAULT_BUDGETS["knowledge_max_bytes"]
+        "knowledge_max_bytes", defaults["knowledge_max_bytes"]
     )
     used = 0
 
@@ -1529,13 +1551,28 @@ def _instructions_for(
     mark_private: bool = False,
 ) -> str:
     text = render_bundle_markdown(
-        root, slugs, allow_instance_only=False, mark_private=mark_private
+        root, slugs, allow_instance_only=False, mark_private=False
     )
+    if max_chars is not None:
+        cap = max_chars
+        if mark_private:
+            reserved = len(PCTX_PRIVATE_HEADER) + 1
+            cap = cap - reserved if cap > reserved else 0
+        if cap <= 0:
+            text = ""
+        elif len(text) > cap:
+            text = text[: max(0, cap - 1)] + "…"
+            if not text.endswith("\n"):
+                text += "\n"
+    if mark_private:
+        text = mark_private_text(text)
+    if not text.endswith("\n"):
+        text += "\n"
     if max_chars is not None and len(text) > max_chars:
-        text = text[: max(0, max_chars - 1)] + "…"
-        if not text.endswith("\n"):
-            text += "\n"
-    return text if text.endswith("\n") else text + "\n"
+        text = text[:max_chars]
+        if text and not text.endswith("\n"):
+            text = text[: max(0, max_chars - 1)] + "\n"
+    return text
 
 
 def _plan_native_harness(
@@ -1566,7 +1603,7 @@ def _plan_native_harness(
                     _instructions_for(
                         root,
                         [slug],
-                        max_chars=CHATGPT_PROJECT_INSTRUCTIONS_MAX_CHARS,
+                        max_chars=_chatgpt_project_cap(root),
                         mark_private=mark_private,
                     ),
                 )
@@ -1625,9 +1662,10 @@ def _plan_dest_outputs(
     write_paste = (not harnesses) or bool(workdir)
 
     if workdir:
+        defaults = instance_default_budgets(root)
         agents_cap = min(
             load_manifest(root, s).budgets.get(
-                "agents_max_bytes", DEFAULT_BUDGETS["agents_max_bytes"]
+                "agents_max_bytes", defaults["agents_max_bytes"]
             )
             for s in slugs
         )
@@ -1750,7 +1788,14 @@ def validate_pull(
         refuse_symlinks(root_raw, dest=dest_raw)
         root = root_raw.resolve()
         dest = dest_raw.resolve()
-    names = list(harnesses) if harnesses is not None else ["cursor", "claude-code"]
+    if harnesses is not None:
+        names = list(harnesses)
+    else:
+        from portable_context.config import load_instance_config
+
+        names = [h for h in load_instance_config(root).harnesses if h in PULL_HARNESSES]
+        if not names:
+            names = ["cursor", "claude-code"]
     _validate_pull_harnesses(names)
     known = set(list_project_slugs(root, include_denied=True))
     for slug in slugs:
@@ -2472,7 +2517,7 @@ def apply_import_plan(
             privacy="instance_only",
             source={"kind": "import", "path": plan.source.name},
             attach=[],
-            budgets=dict(DEFAULT_BUDGETS),
+            budgets=instance_default_budgets(instance_root),
         )
         from portable_context.concept import parse_concept
 

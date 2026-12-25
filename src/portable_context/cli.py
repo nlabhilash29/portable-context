@@ -19,23 +19,62 @@ from portable_context.bundle import (
     pull_projects,
 )
 from portable_context.compile import compile_instance
-from portable_context.concept import ConceptParseError
+from portable_context.concept import ConceptParseError, split_frontmatter
 from portable_context.distill import distill_path
 from portable_context.hook import enqueue as hook_enqueue
 from portable_context.initcmd import create_private_github_repo, init_instance
 from portable_context.install import SUPPORTED_HARNESSES, install
 from portable_context.inbox import (
+    BlockedProjectError,
     _find_by_id,
     apply_proposal,
     import_conversation,
     list_inbox,
     propose,
+    set_review,
 )
+from portable_context.sync import SyncError, is_instance_root, run_sync
 from portable_context.paths import default_home
 from portable_context.providers import MissingKeyError
 from portable_context.pull import pull as pull_instance
 from portable_context.install_spec import pip_git_spec
 from portable_context.scan import default_public_root, scan_tree
+
+
+def _echo_schedule_examples(
+    *,
+    spec,
+    command: str,
+    label: str,
+    args: list[str],
+) -> None:
+    from portable_context.config import format_crontab, format_launchd_plist
+
+    if spec.cadence == "cron":
+        expr = spec.cron_expr or spec.local_cron()
+        click.echo("crontab (UTC; CRON_TZ=UTC where supported):")
+        click.echo(f"  {format_crontab(expr, command, utc=True)}")
+        click.echo("launchd: use the crontab line")
+        return
+    zone = spec.timezone
+    if zone and zone != "UTC":
+        click.echo(f"local crontab (clock in {zone}; CRON_TZ={zone} where supported):")
+        click.echo(f"  {format_crontab(spec.local_cron(), command, timezone=zone)}")
+    else:
+        click.echo("local crontab (clock in the configured timezone):")
+        click.echo(f"  {format_crontab(spec.local_cron(), command)}")
+    click.echo("launchd snippet (uses the Mac's own timezone, not written):")
+    click.echo(
+        format_launchd_plist(
+            label=label,
+            args=args,
+            hour=spec.hour,
+            minute=spec.minute,
+            weekday=spec.weekday if spec.cadence == "weekly" else None,
+            monthday=spec.monthday if spec.cadence == "monthly" else None,
+        ),
+        nl=False,
+    )
 
 
 def _refuse_unresolved(path: Path) -> Path:
@@ -222,7 +261,13 @@ def install_cmd(
 ) -> None:
     """Stage .rulesync/ from CORE.md and run rulesync generate (user-scope). No LLM."""
     root = _instance_path(Path(instance_path) if instance_path else None)
-    names = list(harnesses) or ["cursor"]
+    from portable_context.config import load_instance_config
+
+    names = list(harnesses) or [
+        h
+        for h in load_instance_config(root).harnesses
+        if h in SUPPORTED_HARNESSES
+    ] or ["cursor"]
     for h in names:
         if h not in SUPPORTED_HARNESSES:
             raise click.ClickException(
@@ -264,12 +309,18 @@ def scan(root: str | None, public: bool) -> None:
 
 
 @main.command("import")
-@click.option("--from", "source", type=click.Path(exists=True), required=True, help="Folder to import. Any layout.")
+@click.option("--from", "source", type=click.Path(exists=True), required=True, help="Folder or Claude/ChatGPT export.zip.")
 @click.option("--slug", required=False, default=None, help="Bundle slug (single-folder import). Omit to auto-detect child folders.")
 @click.option("--map", "maps", multiple=True, help="slug=path or a YAML mapping file (repeatable).")
 @click.option("--path", "instance_path", type=click.Path(), default=None)
 @click.option("--force", is_flag=True, help="Overwrite an existing bundle directory.")
 @click.option("--dry-run", is_flag=True, help="Print planned bundles and scanner findings; do not write.")
+@click.option(
+    "--max-size",
+    type=int,
+    default=None,
+    help="Max total uncompressed bytes for an export zip (default 2GiB; 512MiB per member).",
+)
 def import_cmd(
     source: str,
     slug: str | None,
@@ -277,15 +328,34 @@ def import_cmd(
     instance_path: str | None,
     force: bool,
     dry_run: bool,
+    max_size: int | None,
 ) -> None:
-    """Turn a folder tree into project bundles. Scans before writing. No LLM."""
+    """Turn a folder tree or a Claude/ChatGPT export zip into project bundles. Scans first."""
     from portable_context.scan import load_extra_patterns
 
     root = _instance_path(Path(instance_path) if instance_path else None)
     from portable_context.bundle import resolve_import_source
 
+    src_path = Path(source)
     try:
-        src = resolve_import_source(Path(source))
+        if src_path.is_file():
+            from portable_context.exportzip import format_export_plan, import_export_zip
+
+            plan = import_export_zip(
+                root, src_path, dry_run=dry_run, force=force, max_size=max_size
+            )
+            click.echo(format_export_plan(plan), nl=False)
+            if dry_run:
+                click.echo("dry-run: no files written")
+            else:
+                for dest in plan.written:
+                    click.echo(str(dest))
+            if plan.skipped_findings:
+                raise BundleError(
+                    "privacy scan failed; skipped groups with findings (see listing)"
+                )
+            return
+        src = resolve_import_source(src_path)
         mapping = parse_import_map(list(maps), src) if maps else None
         extra = load_extra_patterns(root)
         plans = plan_imports(
@@ -382,37 +452,67 @@ def inbox_propose(
 @inbox.command("apply")
 @click.argument("proposal", type=click.Path(exists=True), required=False)
 @click.option("--path", "instance_path", type=click.Path(), default=None)
-@click.option("--all", "apply_all", is_flag=True, help="Apply every pending inbox/*.md.")
+@click.option("--all", "apply_all", is_flag=True, help="Apply every review: approved inbox/*.md.")
+@click.option("--approved", "approved_only", is_flag=True, help="Apply only proposals with review: approved.")
 @click.option("--project", "project", default=None, help="Only apply proposals tagged with this bundle.")
 def inbox_apply(
-    proposal: str | None, instance_path: str | None, apply_all: bool, project: str | None
+    proposal: str | None,
+    instance_path: str | None,
+    apply_all: bool,
+    approved_only: bool,
+    project: str | None,
 ) -> None:
     """Validate, scan, and merge an inbox proposal into the instance. No LLM."""
     root = _instance_path(Path(instance_path) if instance_path else None)
     paths: list[Path]
-    if apply_all:
+    skipped_unreviewed = 0
+    if apply_all or approved_only:
         try:
-            paths = list_inbox(root, project=project)
+            all_items = list_inbox(root, project=project)
         except BundleError as exc:
             raise click.ClickException(str(exc)) from exc
+        paths = []
+        for item in all_items:
+            try:
+                meta, _body = split_frontmatter(item.read_text(encoding="utf-8"))
+            except (yaml.YAMLError, ValueError):
+                paths.append(item)
+                continue
+            if str(meta.get("review") or "").strip() == "approved":
+                paths.append(item)
+            else:
+                skipped_unreviewed += 1
+        if skipped_unreviewed:
+            click.echo(
+                f"skipped {skipped_unreviewed} pending or unreviewed proposal(s)"
+            )
     elif proposal:
         paths = [Path(proposal).expanduser().resolve()]
     else:
-        raise click.ClickException("pass a proposal file or --all")
+        raise click.ClickException("pass a proposal file, --all, or --approved")
     if not paths:
-        click.echo("inbox empty")
+        click.echo("inbox empty" if not skipped_unreviewed else "inbox: nothing approved to apply")
         return
     failed = 0
+    skipped_blocked = 0
     for path in paths:
         try:
             dest = apply_proposal(root, path, project=project)
+        except BlockedProjectError as exc:
+            if apply_all or approved_only:
+                click.echo(f"skipped {path.name}: {exc}")
+                skipped_blocked += 1
+                continue
+            raise click.ClickException(str(exc)) from exc
         except (ValueError, yaml.YAMLError, BundleError) as exc:
-            if apply_all:
+            if apply_all or approved_only:
                 click.echo(f"failed {path.name}: {exc}", err=True)
                 failed += 1
                 continue
             raise click.ClickException(str(exc)) from exc
         click.echo(f"applied {path.name} → {dest}")
+    if skipped_blocked:
+        click.echo(f"skipped {skipped_blocked} denied or hidden proposal(s)")
     if failed:
         raise SystemExit(1)
 
@@ -446,10 +546,11 @@ def inbox_import(
 @inbox.command("list")
 @click.option("--path", "instance_path", type=click.Path(), default=None)
 @click.option("--project", "project", default=None, help="Only list proposals for this bundle.")
-def inbox_list(instance_path: str | None, project: str | None) -> None:
+@click.option("--review", "review", default=None, help="Filter by review: pending|approved|rejected.")
+def inbox_list(instance_path: str | None, project: str | None, review: str | None) -> None:
     root = _instance_path(Path(instance_path) if instance_path else None)
     try:
-        items = list_inbox(root, project=project)
+        items = list_inbox(root, project=project, review=review)
     except BundleError as exc:
         raise click.ClickException(str(exc)) from exc
     if not items:
@@ -457,6 +558,76 @@ def inbox_list(instance_path: str | None, project: str | None) -> None:
         return
     for path in items:
         click.echo(str(path))
+
+
+@inbox.command("review")
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+@click.option(
+    "--approve",
+    "approve_ids",
+    multiple=True,
+    help="Proposal id, filename, or path to approve. Refuses if more than one file matches.",
+)
+@click.option(
+    "--reject",
+    "reject_ids",
+    multiple=True,
+    help="Proposal id, filename, or path to reject. Refuses if more than one file matches.",
+)
+@click.option("--project", "project", default=None)
+def inbox_review(
+    instance_path: str | None,
+    approve_ids: tuple[str, ...],
+    reject_ids: tuple[str, ...],
+    project: str | None,
+) -> None:
+    """List pending suggestions; approve or reject one file at a time. Interactive if no flags."""
+    from portable_context.concept import split_frontmatter
+
+    root = _instance_path(Path(instance_path) if instance_path else None)
+    try:
+        if approve_ids or reject_ids:
+            for ident in approve_ids:
+                for path in set_review(root, ident, "approved"):
+                    click.echo(f"approved {path.name}")
+            for ident in reject_ids:
+                for path in set_review(root, ident, "rejected"):
+                    click.echo(f"rejected {path.name}")
+            return
+        items = list_inbox(root, project=project, review="pending")
+        if not items:
+            items = [p for p in list_inbox(root, project=project) if True]
+            pending = []
+            for path in items:
+                meta, _body = split_frontmatter(path.read_text(encoding="utf-8"))
+                if str(meta.get("review") or "pending") == "pending":
+                    pending.append(path)
+            items = pending
+        if not items:
+            click.echo("no pending inbox proposals")
+            return
+        for path in items:
+            meta, body = split_frontmatter(path.read_text(encoding="utf-8"))
+            ident = str(meta.get("id") or path.stem)
+            click.echo(f"{ident}  {meta.get('title') or path.name}  project={meta.get('project') or '-'}")
+            preview = (body or "").strip().splitlines()
+            if preview:
+                click.echo("  " + preview[0][:120])
+            if not sys.stdin.isatty():
+                continue
+            choice = click.prompt(
+                "approve / reject / skip",
+                default="skip",
+                show_default=True,
+            ).strip().lower()
+            if choice in {"a", "approve", "y", "yes"}:
+                set_review(root, path.name, "approved")
+                click.echo(f"approved {path.name}")
+            elif choice in {"r", "reject", "n", "no"}:
+                set_review(root, path.name, "rejected")
+                click.echo(f"rejected {path.name}")
+    except (ValueError, BundleError) as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @main.command()
@@ -563,3 +734,279 @@ def mcp_cmd(
 ) -> None:
     """MCP server for one instance (stdio, or ``--http``). Requires the mcp extra from git."""
     _mcp_run(instance_path, http=http, port=port, host=host)
+
+
+def _sync_root(instance_path: str | None) -> Path:
+    if instance_path:
+        return Path(instance_path).expanduser()
+    import os
+
+    env_path = os.environ.get("PCTX_PATH")
+    return Path(env_path).expanduser() if env_path else Path.cwd()
+
+
+def _run_sync_cli(instance_path: str | None, no_commit: bool, project: str | None) -> None:
+    root = _sync_root(instance_path)
+    try:
+        from portable_context.bundle import refuse_symlinks
+
+        refuse_symlinks(root, contents=False)
+        if root.exists():
+            root = root.resolve()
+        if not is_instance_root(root):
+            click.echo("skip: not a portable-context instance (no context.yaml)")
+            return
+        result = run_sync(root, commit=not no_commit, project=project)
+    except (SyncError, BundleError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if result.skipped:
+        click.echo(result.message or f"skip: {result.skipped}")
+        return
+    click.echo(result.message or "sync complete")
+    for dest in result.applied:
+        click.echo(f"  applied {dest}")
+    for path in result.skipped_dupes:
+        click.echo(f"  archived duplicate {path.name}")
+    for path, reason in result.skipped_blocked:
+        click.echo(f"  skipped {path.name}: {reason}")
+    for path, reason in result.failed:
+        click.echo(f"  failed {path.name}: {reason}")
+    if result.committed:
+        click.echo("  committed")
+    if result.failed:
+        raise click.ClickException(
+            f"{len(result.failed)} approved proposal(s) failed"
+        )
+
+
+@main.group(invoke_without_command=True)
+@click.pass_context
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+@click.option("--no-commit", is_flag=True, help="Apply approved proposals but do not git commit.")
+@click.option("--project", "project", default=None, help="Only approved proposals for this bundle.")
+def sync(ctx: click.Context, instance_path: str | None, no_commit: bool, project: str | None) -> None:
+    """Apply approved inbox proposals (scheduled sync, daily by default). No-op without context.yaml."""
+    if ctx.invoked_subcommand is None:
+        _run_sync_cli(instance_path, no_commit, project)
+
+
+@sync.command("schedule")
+@click.argument("cadence", required=False, default=None)
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+@click.option("--hour", type=int, default=None, help="0-23 for daily/weekly/monthly (default 7). Refused with cron:.")
+@click.option("--minute", type=int, default=None, help="0-59 for named cadences (default 17). Refused with cron:.")
+@click.option("--weekday", default=None, help="For weekly cadence (default mon). Refused with cron:.")
+@click.option("--monthday", type=int, default=None, help="For monthly cadence, 1-28 (default 1). Refused with cron:.")
+@click.option("--timezone", "tz_name", default=None, help="IANA timezone for named cadences (default UTC). cron: is always UTC.")
+@click.option("--dry-run", is_flag=True, help="Print the UTC cron and local examples; do not write.")
+@click.option("--check", "check_only", is_flag=True, help="Fail if the workflow cron does not match context.yaml.")
+def sync_schedule(
+    cadence: str | None,
+    instance_path: str | None,
+    hour: int | None,
+    minute: int | None,
+    weekday: str | None,
+    monthday: int | None,
+    tz_name: str | None,
+    dry_run: bool,
+    check_only: bool,
+) -> None:
+    """Set sync cadence in context.yaml and regenerate the workflow cron line."""
+    from portable_context.config import (
+        ConfigError,
+        apply_schedule_updates,
+        check_workflow_matches_config,
+    )
+
+    root = _sync_root(instance_path)
+    from portable_context.bundle import refuse_symlinks
+
+    if root.exists():
+        refuse_symlinks(root, contents=False)
+        root = root.resolve()
+    if not is_instance_root(root):
+        click.echo("skip: not a portable-context instance (no context.yaml)")
+        return
+    try:
+        refuse_symlinks(root)
+        if check_only:
+            cron = check_workflow_matches_config(root)
+            click.echo(f"schedule ok: GitHub UTC cron {cron!r}")
+            return
+        cfg, utc_cron, _local_cron = apply_schedule_updates(
+            root,
+            cadence=cadence,
+            hour=hour,
+            minute=minute,
+            weekday=weekday,
+            monthday=monthday,
+            timezone=tz_name,
+            dry_run=dry_run,
+        )
+    except (ConfigError, BundleError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    spec = cfg.sync_schedule
+    click.echo(f"cadence: {spec.cadence}" + (f" ({spec.cron_expr})" if spec.cron_expr else ""))
+    if spec.cadence == "cron":
+        click.echo("timezone: UTC (cron: expressions are always UTC and written verbatim)")
+    else:
+        click.echo(f"timezone: {spec.timezone}")
+    click.echo(f"GitHub Actions UTC cron: {utc_cron}")
+    click.echo(
+        "GitHub cron is UTC. Named cadences convert hour/timezone at generation time; "
+        "cron: expressions are copied verbatim. DST changes in "
+        f"{spec.timezone} are not auto-updated until you re-run this command. "
+        "GitHub scheduled workflows can be delayed."
+    )
+    if dry_run:
+        click.echo("dry-run: context.yaml and workflow not written")
+    home = "$HOME/.portable-context"
+    _echo_schedule_examples(
+        spec=spec,
+        command=f"pctx sync --path {home}",
+        label="com.pctx.sync",
+        args=["/usr/bin/env", "pctx", "sync", "--path", str(root)],
+    )
+    src = cfg.sources_schedule
+    click.echo("sources (not installed automatically):")
+    _echo_schedule_examples(
+        spec=src,
+        command=f"pctx sources run --path {home}",
+        label="com.pctx.sources",
+        args=["/usr/bin/env", "pctx", "sources", "run", "--path", str(root)],
+    )
+
+
+@main.group()
+def sources() -> None:
+    """Opt-in local chat-log sources (Claude Code, Cursor, Codex)."""
+
+
+@sources.command("add")
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+@click.option("--tool", type=click.Choice(["claude-code", "cursor", "codex"]), default=None)
+@click.option("--root", "source_root", type=click.Path(), default=None)
+@click.option("--project", "project", default=None)
+@click.option("--id", "ident", default=None)
+def sources_add(
+    instance_path: str | None,
+    tool: str | None,
+    source_root: str | None,
+    project: str | None,
+    ident: str | None,
+) -> None:
+    """Interactive picker of detected session stores, or non-interactive --tool/--root/--project."""
+    from portable_context.sources import SourcesError, add_source, interactive_add
+
+    root = _instance_path(Path(instance_path) if instance_path else None)
+    try:
+        if tool and source_root and project:
+            entry = add_source(
+                root, tool=tool, root=Path(source_root), project=project, ident=ident
+            )
+            click.echo(f"added {entry.id} -> {entry.project} ({entry.root})")
+            return
+        if tool or source_root or project:
+            raise click.ClickException("pass --tool, --root, and --project together, or none for the picker")
+        interactive_add(root)
+    except (SourcesError, BundleError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@sources.command("list")
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+def sources_list(instance_path: str | None) -> None:
+    from portable_context.sources import format_entry, load_entries
+
+    root = _instance_path(Path(instance_path) if instance_path else None)
+    entries = load_entries(root)
+    if not entries:
+        click.echo("no sources configured")
+        return
+    for entry in entries:
+        click.echo(format_entry(entry))
+
+
+@sources.command("remove")
+@click.argument("source_id")
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+def sources_remove(source_id: str, instance_path: str | None) -> None:
+    from portable_context.sources import SourcesError, remove_source
+
+    root = _instance_path(Path(instance_path) if instance_path else None)
+    try:
+        entry = remove_source(root, source_id)
+    except SourcesError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"removed {entry.id}")
+
+
+@sources.command("run")
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+@click.option("--provider", default=None, help="BYOK provider; omit for extractive fallback (no LLM).")
+def sources_run(instance_path: str | None, provider: str | None) -> None:
+    """Summarize new sessions from ticked sources into pending inbox proposals."""
+    from portable_context.sources import SourcesError, run_sources
+
+    root = _instance_path(Path(instance_path) if instance_path else None)
+    try:
+        result = run_sources(root, provider=provider)
+    except (SourcesError, BundleError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"wrote {len(result.written)} inbox proposal(s)")
+    for path in result.written:
+        click.echo(f"  {path}")
+    for label, reason in result.dropped:
+        click.echo(f"  dropped {label}: {reason}")
+
+
+@sources.command("schedule")
+@click.argument("cadence", required=False, default=None)
+@click.option("--path", "instance_path", type=click.Path(), default=None)
+@click.option("--hour", type=int, default=None)
+@click.option("--minute", type=int, default=None)
+@click.option("--weekday", default=None)
+@click.option("--monthday", type=int, default=None)
+@click.option("--timezone", "tz_name", default=None)
+@click.option("--dry-run", is_flag=True)
+def sources_schedule(
+    cadence: str | None,
+    instance_path: str | None,
+    hour: int | None,
+    minute: int | None,
+    weekday: str | None,
+    monthday: int | None,
+    tz_name: str | None,
+    dry_run: bool,
+) -> None:
+    """Set sources.cadence in context.yaml and print crontab / launchd examples. Never writes a crontab."""
+    from portable_context.config import ConfigError, apply_sources_schedule_updates
+
+    root = _instance_path(Path(instance_path) if instance_path else None)
+    try:
+        from portable_context.bundle import refuse_symlinks
+
+        refuse_symlinks(root)
+        cfg, _local_cron = apply_sources_schedule_updates(
+            root,
+            cadence=cadence,
+            hour=hour,
+            minute=minute,
+            weekday=weekday,
+            monthday=monthday,
+            timezone=tz_name,
+            dry_run=dry_run,
+        )
+    except (ConfigError, BundleError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    spec = cfg.sources_schedule
+    if dry_run:
+        click.echo("dry-run: context.yaml not written")
+    tz_note = "UTC (verbatim)" if spec.cadence == "cron" else spec.timezone
+    click.echo(f"sources cadence: {spec.cadence} timezone={tz_note}")
+    _echo_schedule_examples(
+        spec=spec,
+        command=f"pctx sources run --path {root}",
+        label="com.pctx.sources",
+        args=["/usr/bin/env", "pctx", "sources", "run", "--path", str(root)],
+    )

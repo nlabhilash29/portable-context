@@ -1,0 +1,55 @@
+name: pctx-sync
+
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Detect instance marker
+        id: inst
+        run: |
+          if [ -f context.yaml ]; then
+            echo "instance=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "instance=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.inst.outputs.instance == 'true'
+        with:
+          python-version: "3.12"
+      - name: Install Portable Context CLI
+        if: steps.inst.outputs.instance == 'true'
+        # Not on PyPI. `pctx init` replaces @<ref> with the installed framework version.
+        run: pip install "portable-context @ git+https://github.com/nlabhilash29/portable-context@<ref>"
+      - name: Configure git
+        if: steps.inst.outputs.instance == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - name: Check schedule matches config
+        if: steps.inst.outputs.instance == 'true'
+        run: pctx sync schedule --check --path .
+      - name: Scheduled inbox sync
+        id: inbox-sync
+        if: steps.inst.outputs.instance == 'true'
+        continue-on-error: true
+        run: pctx sync --path .
+        # Applies review: approved only. Skips when this checkout has no context.yaml
+        # (the public template). Scan findings refuse to commit. continue-on-error so
+        # the Push step still lands whatever this run committed before we fail the job.
+      - name: Push
+        if: steps.inst.outputs.instance == 'true'
+        run: |
+          git pull --rebase --autostash || true
+          git push
+      - name: Fail if sync failed
+        if: always() && steps.inst.outputs.instance == 'true' && steps.inbox-sync.outcome == 'failure'
+        run: exit 1

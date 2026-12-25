@@ -346,6 +346,12 @@ Out of this milestone: OAuth for ChatGPT custom MCP, applying the Render
 blueprint (captain's word), Gemini global install (docs already),
 auto-distill into the right bundle from hook cwd heuristics.
 
+## Scheduled sync (daily by default)
+
+Claude/Grok MCP write-back, scheduled `pctx sync` (daily by default), local `pctx sources`, and
+one-time `pctx import --from export.zip` are documented in
+[daily-sync.md](daily-sync.md).
+
 ## Decision log
 
 | Date | Decision |

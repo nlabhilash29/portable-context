@@ -10,9 +10,14 @@ HTTP MCP does not serve `privacy: instance_only` bundle content unless
 bundles, including attached ones. Dest/upload export always omits
 instance_only attached bundles.
 
-Remote connectors (grok.com, Claude, ChatGPT) need the HTTP URL, not stdio.
-See [connectors.md](connectors.md). Do not deploy the bundled Render
-blueprint without the captain's word.
+Remote connectors (Claude custom connectors and Grok custom MCP) need the
+HTTP URL, not stdio. ChatGPT is **not** a connector for this server — use
+`pctx pull <slug> --harness chatgpt-project`. See [connectors.md](connectors.md).
+Do not deploy the bundled Render blueprint without the captain's word.
+
+The FastMCP ``instructions`` field tells the model to call ``propose_update``
+with a ``project`` tag for durable decisions/preferences/facts, and never to
+propose secrets or PII.
 
 Not published on PyPI. Install the CLI (and the MCP extra) from git:
 

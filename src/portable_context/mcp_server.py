@@ -15,6 +15,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from portable_context import mcp_tools
+from portable_context.mcp_instructions import MCP_WRITEBACK_INSTRUCTIONS
 
 TOKEN_ENV = "PCTX_MCP_TOKEN"
 HEALTH_PATHS = frozenset({"/health"})
@@ -41,6 +42,7 @@ def build_server(
     os.environ["PCTX_PATH"] = str(root)
     server = FastMCP(
         "portable-context",
+        instructions=MCP_WRITEBACK_INSTRUCTIONS,
         host=host,
         port=port,
         stateless_http=stateless_http,
@@ -115,7 +117,7 @@ def build_server(
     ) -> str:
         """Write a scanned inbox proposal tagged with project. Never applies or edits concepts."""
         dest = mcp_tools.propose_update(
-            root, type=type, id=id, title=title, body=body, project=project
+            root, type=type, id=id, title=title, body=body, project=project, http=http
         )
         return _checked(root, "propose_update", str(dest))
 

@@ -174,12 +174,12 @@ def test_apply_all_reports_failures_and_continues(jordan: Path) -> None:
     inbox = jordan / "inbox"
     inbox.mkdir(parents=True, exist_ok=True)
     (inbox / "2020-01-01T0000-manual.md").write_text(
-        "---\ntype: nope\naction: add\nid: fact.bad\ntitle: Bad\n---\n.\n",
+        "---\ntype: nope\naction: add\nid: fact.bad\ntitle: Bad\nreview: approved\n---\n.\n",
         encoding="utf-8",
     )
     propose(
         jordan,
-        meta={"type": "fact", "id": "fact.apply-all-ok", "title": "Ok"},
+        meta={"type": "fact", "id": "fact.apply-all-ok", "title": "Ok", "review": "approved"},
         body="Fine body.\n",
         action="add",
     )

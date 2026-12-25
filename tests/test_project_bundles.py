@@ -131,6 +131,30 @@ def test_pull_positional_slugs_writes_dest(jordan: Path, tmp_path: Path) -> None
     assert rels
 
 
+def test_pull_defaults_filter_non_pull_harnesses(jordan: Path, tmp_path: Path) -> None:
+    cfg_path = jordan / "context.yaml"
+    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    data["harnesses"] = {
+        "chatgpt": {"enabled": True, "scope": "user"},
+        "cursor": {"enabled": True, "scope": "user"},
+    }
+    cfg_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    dest = tmp_path / "with-chatgpt"
+    written = pull_projects(jordan, ["atlas"], dest)
+    assert written
+    assert (dest / "AGENTS.md").is_file()
+    assert not (dest / "chatgpt-project").exists()
+
+    data["harnesses"] = {"chatgpt": {"enabled": True, "scope": "user"}}
+    cfg_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    dest2 = tmp_path / "chatgpt-only"
+    written2 = pull_projects(jordan, ["atlas"], dest2)
+    assert written2
+    assert (dest2 / "AGENTS.md").is_file()
+    assert (dest2 / "CLAUDE.md").is_file()
+    assert not (dest2 / "chatgpt-project").exists()
+
+
 def test_cli_pull_slugs(jordan: Path, tmp_path: Path) -> None:
     dest = tmp_path / "work"
     dest.mkdir()

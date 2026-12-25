@@ -43,12 +43,26 @@ pctx inbox propose --action supersede --supersedes pref.old --type preference --
 pctx inbox list --path ~/.portable-context
 pctx inbox apply inbox/2026-12-20T1400-cursor.md
 pctx inbox apply --all
+pctx inbox apply --approved
+pctx inbox review --approve lesson.example
 pctx inbox import notes/session.txt --project atlas
+pctx sync
 ```
+
+MCP `propose_update` and `pctx sources run` write `review: pending`. `pctx
+inbox apply --all`, `pctx inbox apply --approved`, and scheduled `pctx sync`
+merge **only** `review: approved`. Pending, rejected, and files with no
+`review` field stay in `inbox/`; `--all` prints how many it skipped.
+Applying one file by path still bypasses the gate (explicit human command).
+Auto-approve is off by default (`sync.auto_approve: false`); scan findings
+are never auto-approved.
 
 `pctx inbox import` is the write-back path when the harness has no MCP
 (`propose_update`). It redacts a pasted or exported conversation summary,
 tags `project:`, and writes **only** `inbox/` — never concept files.
+
+One-time Claude.ai / ChatGPT data exports: `pctx import --from export.zip`
+(not this inbox command). See [daily-sync.md](design/daily-sync.md).
 
 `--action update` with an empty body keeps the existing concept body. `add`
 or `update` for an id that already exists does not write default

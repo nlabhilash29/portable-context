@@ -93,14 +93,16 @@ pctx pull atlas --path examples/jordan-vale --harness claude-project --dest ./ou
 # Paste out/claude-project/atlas/instructions.md into the Claude Project.
 # Upload out/claude-project/atlas/files/
 pip install "portable-context[mcp] @ git+https://github.com/nlabhilash29/portable-context@main"
-# After you deploy YOUR MCP (Render button below): Connectors → Add custom
-# connector → https://YOUR-HOST/mcp → API key header, scheme Bearer.
-# Plan limits: Free = 1 custom connector. HTTPS :443 only.
+# After you deploy YOUR MCP (Render button below):
+# Claude → Search and tools → Connectors → Add custom connector
+# Server URL https://YOUR-HOST/mcp (HTTPS :443 only). Auth: API key header,
+# scheme Bearer, value of PCTX_MCP_TOKEN. Free = 1 custom connector.
+# The model should call propose_update with a project tag (never secrets/PII).
 ```
 
 Docs: [connectors.md](docs/connectors.md), [harnesses.md](docs/harnesses.md).
 
-### ChatGPT (Projects + custom MCP)
+### ChatGPT (Projects — upload route only)
 
 ```bash
 pctx pull atlas --path examples/jordan-vale --harness chatgpt-project --dest ./out
@@ -108,9 +110,10 @@ pctx pull atlas --path examples/jordan-vale --harness chatgpt-project --dest ./o
 # Upload out/chatgpt-project/atlas/files/  (plan file limits apply)
 ```
 
-Custom MCP is a **remote HTTPS URL** (not stdio), Business / Enterprise/Edu
-on web, admin-gated. Auth is **OAuth or none** — a static bearer header may
-not be sent. See [connectors.md](docs/connectors.md).
+This repo does **not** ship a ChatGPT MCP connector. ChatGPT uses the
+manual `pctx pull <slug> --harness chatgpt-project` upload route. Write-back
+is `pctx inbox import session.txt --project atlas` (or a one-time
+`pctx import --from export.zip`). See [connectors.md](docs/connectors.md).
 
 ### Grok (verified only)
 
@@ -125,9 +128,13 @@ workspaces, upload files for smarter chats”); changelog documents a project
 **instructions** tab and a **file** panel
 ([changelog](https://grok.com/product/grok/changelog)). Chat uploads:
 [How do I upload files to Grok?](https://grok.com/help/files-and-data/how-do-i-upload-files-to-grok).
-Custom MCP (separate): [connectors](https://docs.grok.com/grok/connectors) →
-grok.com/connectors → Custom → public `/mcp` URL. Do not claim unpublished
-caps.
+Custom MCP (separate, in-app write-back): [connectors](https://docs.grok.com/grok/connectors)
+→ grok.com/connectors → New Connector → Custom → public `https://YOUR-HOST/mcp`
+plus bearer `PCTX_MCP_TOKEN`. Official docs (2026-10-10) say custom connectors
+are available to all Grok users; Business/Enterprise admins provision
+org-wide. See UNCERTAINTIES in [daily-sync.md](docs/design/daily-sync.md).
+The model should call `propose_update` with a `project` tag. Do not claim
+unpublished caps.
 
 ### Grok Bot (skills)
 
@@ -157,17 +164,36 @@ pctx pull learning --allow-private --harness claude-project --dest ~/pctx-out/cl
 slugs stay refused. Attached `instance_only` bundles are included only when
 named on the command line.
 
-### Cursor / Claude Code (workdir)
+### Claude Code (workdir + local sources)
 
 ```bash
 pctx pull atlas --path examples/jordan-vale --dest .
-# writes AGENTS.md, CLAUDE.md, .cursor/rules/ into THIS repo
+# writes CLAUDE.md (and AGENTS.md / .cursor/rules/) into THIS repo
 pctx mcp --path examples/jordan-vale   # stdio MCP; see docs/mcp.md
+pctx sources add --tool claude-code --root ~/.claude/projects/<encoded-cwd> --project atlas
+```
+
+### Cursor (workdir + local sources)
+
+```bash
+pctx pull atlas --path examples/jordan-vale --dest .
+pctx sources add --tool cursor --root ~/.cursor/projects/<slug>/agent-transcripts --project atlas
+```
+
+### Codex (workdir + local sources)
+
+```bash
+pctx pull atlas --path examples/jordan-vale --harness codex --dest .
+pctx sources add --tool codex --root ~/.codex/sessions --project atlas
 ```
 
 `pctx install` stays **user-global Core only**. Node
 `^22.22.2` + [rulesync](https://github.com/dyoshikawa/rulesync) `@53` for a
 live global install; `--dry-run` lists files without it.
+
+Local session ingest is opt-in (`pctx sources add`); `pctx sources run` writes
+**pending** inbox suggestions. Scheduled `pctx sync` (daily by default) applies
+**approved** only. See [daily-sync.md](docs/design/daily-sync.md).
 
 ## Deploy your own MCP (Render)
 
@@ -187,7 +213,8 @@ Try the synthetic example (no account, no keys):
 ```bash
 pctx compile --path examples/jordan-vale
 pctx install --path examples/jordan-vale --harness claude-code --harness cursor --dry-run
-pctx inbox apply --path examples/jordan-vale --all   # demo only; copy the tree first
+pctx inbox apply --path examples/jordan-vale examples/jordan-vale/inbox/2026-12-20T1400-cursor.md
+# --all applies only review: approved; the sample proposal is review: pending
 ```
 
 ## Two layers
@@ -251,6 +278,52 @@ See [docs/design/project-bundles.md](docs/design/project-bundles.md).
 | `pctx inbox import` | no | Redact a conversation summary into `inbox/` only, tagged by project |
 | `pctx distill` | **BYOK** | Transcript → inbox proposals |
 | `pctx mcp` | no | stdio MCP, or `--http` streamable HTTP (install the `[mcp]` extra from git) |
+| `pctx sync` | no | Apply **approved** inbox proposals (scheduled sync, daily by default) |
+| `pctx sync schedule` | no | Set cadence in `context.yaml` and regenerate the workflow cron |
+
+## Customize
+
+Forkers pick cadence and other preferences in **instance** `context.yaml` (not in code).
+`pctx sync schedule weekly --hour 9 --timezone America/New_York` writes the knobs
+and the matching GitHub UTC cron. Unknown keys/values fail closed.
+
+| Key | Default | Allowed | Example |
+| --- | --- | --- | --- |
+| `sync.cadence` | `daily` | `daily` \| `weekly` \| `monthly` \| `cron:<5-field UTC>` | `weekly` |
+| `sync.hour` | `7` | 0–23 (named cadences only; refused with `cron:`) | `9` |
+| `sync.minute` | `17` | 0–59 (named cadences only) | `30` |
+| `sync.weekday` | `mon` | `sun`–`sat` (weekly; named cadences only) | `fri` |
+| `sync.monthday` | `1` | 1–28 (monthly; named cadences only) | `15` |
+| `sync.timezone` | `UTC` | IANA name (named cadences only; `cron:` is always UTC) | `America/New_York` |
+| `sync.auto_approve` | `false` | YAML boolean `true` \| `false` (quoted `"true"` is refused) | `false` |
+| `sources.cadence` | `daily` | same vocabulary as `sync.cadence` | `daily` |
+| `sources.hour` / `.minute` / `.weekday` / `.monthday` / `.timezone` | `7` / `20` / `mon` / `1` / `UTC` | same ranges as `sync.*` | `--minute 20` |
+| `harnesses` | `cursor` enabled (`claude-code` off) | mapping `{name: {enabled, scope}}` or a list of names | `[cursor, claude-code]` |
+| `default_harness` | `cursor` | known harness name | `claude-code` |
+| `import.max_total_bytes` | `2GiB` | integer bytes or `KiB`/`MiB`/`GiB`; CLI `--max-size` overrides | `1GiB` |
+| `import.max_member_bytes` | `512MiB` | integer bytes or `KiB`/`MiB`/`GiB` | `256MiB` |
+| `inbox.retention_days` | `null` (keep forever) | `null` or 0–3650; prunes **applied** + **rejected** only | `90` |
+| `compile.core_max_bytes` | `24000` | integer ≥ 256 (floats/booleans/negatives refused) | `32000` |
+| `compile.core_max_lines` | `180` | integer ≥ 10 | `220` |
+| `compile.chatgpt_max_chars` | `4900` | integer ≥ 256 | `4900` |
+| `compile.chatgpt_project_max_chars` | `8000` | integer ≥ 256 | `8000` |
+| `compile.context_max_bytes` / `knowledge_max_bytes` / `export_max_bytes` / `agents_max_bytes` | `24000` / `48000` / `65536` / `32768` | integer ≥ 256; instance default for new bundle budgets | `48000` |
+| `privacy.deny_patterns_extra` | `[]` | list of regex strings (adds detectors) | `['\\bleak\\b']` |
+| `scan.extra_patterns` | `[]` | list of regex strings (adds detectors) | `['\\binternal-id\\b']` |
+| `scan.strict` | omit / `true` | `true` only (`false` is refused) | `true` |
+| `providers.*` | see template | known providers; secrets stay in env | `openai.model: gpt-6-luna` |
+
+`pctx sync schedule --check` (also in test CI and at the start of the scheduled workflow) fails if `.github/workflows/pctx-sync.yml` cron drifts from `sync.*`. GitHub cron is UTC. Named cadences convert `hour`/`timezone` at generation time; `cron:<expr>` is **always UTC and written verbatim** (`--hour` / `--timezone` with `cron:` is refused). DST in `sync.timezone` is **not** auto-updated until you re-run `pctx sync schedule`; `--check` accepts any UTC offset that zone uses in the current or next year so a winter-generated cron still matches in summer. Monthly schedules that convert across a UTC date boundary are refused (no day 29–31). The workflow cron line must be exactly `- cron: '<expr>'` (or double quotes) on one line. GitHub scheduled workflows can be delayed. Cadence more frequent than hourly is refused. `pctx install` with no `--harness` installs **cursor only**, matching main, unless `harnesses` in `context.yaml` enables more.
+
+**Deliberately fixed** (not knobs — privacy and product invariants):
+
+- `instance_only` default on import and HTTP MCP refusal of `instance_only` unless `PCTX_MCP_SERVE_INSTANCE_ONLY` — fail-closed export
+- Unknown / denied / `.pctxignore`-hidden slugs are never listed or writable over HTTP (generic `unknown project`)
+- Review gate: only `review: approved` proposals merge on `pctx sync` / `inbox apply --all`
+- GitHub Action permissions stay `contents: write` only
+- No ChatGPT connector (ChatGPT has no custom write-back connector route; use `pctx pull --harness chatgpt-project`)
+- Built-in secret and PII detectors cannot be disabled or loosened; config may only **add** patterns or set `scan.strict: true`
+- `--allow-private` is an owner-only per-invocation `pctx pull` flag, not a `context.yaml` or env default
 
 Remote MCP deploy/connect notes: [docs/connectors.md](docs/connectors.md).
 Do not deploy without the captain's word.

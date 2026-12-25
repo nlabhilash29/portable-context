@@ -20,6 +20,11 @@ from portable_context.rulesync_wrap import permalink_from_id
 from portable_context.scan import load_extra_patterns, redact, redact_data, scan_proposal_text
 from portable_context.schema import validate_frontmatter
 
+
+class BlockedProjectError(ValueError):
+    """Proposal targets a deny_projects or ``.pctxignore``-hidden slug. Leave it in inbox."""
+
+
 CONCEPT_FIELDS = {
     "type",
     "id",
@@ -232,7 +237,11 @@ def _concept_meta(meta: dict[str, Any], *, update: bool = False) -> dict[str, An
 
 
 def apply_proposal(
-    instance_root: Path, proposal_path: Path, *, project: str | None = None
+    instance_root: Path,
+    proposal_path: Path,
+    *,
+    project: str | None = None,
+    touched: list[Path] | None = None,
 ) -> Path:
     from portable_context.bundle import refuse_symlinks
 
@@ -276,8 +285,20 @@ def apply_proposal(
     existing = _find_by_id(instance_root, ident) if ident else None
     updating = action == "update" or (action == "add" and existing is not None)
     if tagged:
-        from portable_context.bundle import require_listable_project
+        from portable_context.bundle import (
+            bundle_is_ignored,
+            is_denied_slug,
+            require_listable_project,
+        )
 
+        if is_denied_slug(instance_root, tagged):
+            raise BlockedProjectError(
+                f"refusing to apply: project {tagged!r} is denied (privacy.deny_projects)"
+            )
+        if bundle_is_ignored(instance_root, tagged):
+            raise BlockedProjectError(
+                f"refusing to apply: project {tagged!r} is hidden (.pctxignore)"
+            )
         require_listable_project(instance_root, tagged)
     if updating and existing is not None:
         from portable_context.bundle import OwnerKind
@@ -314,7 +335,7 @@ def apply_proposal(
     concept_meta = _concept_meta(meta, update=updating)
     today = datetime.now(timezone.utc).date().isoformat()
     concept_meta["updated_at"] = today
-    if str(concept_meta.get("status") or meta.get("status") or "") == "draft":
+    if str(concept_meta.get("status") or meta.get("status") or "") in {"draft", "pending"}:
         concept_meta["status"] = "active"
 
     if updating:
@@ -335,10 +356,11 @@ def apply_proposal(
         merged["sources"] = sources
         merged["id"] = old_meta.get("id") or ident
         merged["updated_at"] = today
-        if str(merged.get("status") or "") == "draft":
+        if str(merged.get("status") or "") in {"draft", "pending"}:
             merged["status"] = "active"
         existing.write_text(dump_frontmatter(merged, body or old_body), encoding="utf-8")
-        _archive_proposal(instance_root, proposal_path)
+        archived = _archive_proposal(instance_root, proposal_path)
+        _note_touched(touched, existing, archived, proposal_path)
         return existing
 
     if action == "supersede":
@@ -363,6 +385,10 @@ def apply_proposal(
         from portable_context.bundle import restriction_of
 
         dest_restriction = restriction_of(instance_root, dest, concept_meta)
+        if dest_restriction.blocked:
+            raise BlockedProjectError(
+                f"refusing to apply: destination {dest} is denied or hidden"
+            )
         for old_id in old_ids:
             old_path = _find_by_id(instance_root, old_id)
             if old_path is None:
@@ -390,11 +416,19 @@ def apply_proposal(
                 archived = archive / f"{old_path.stem}-{n}{old_path.suffix}"
             archived.write_text(dump_frontmatter(old_meta, old_body), encoding="utf-8")
             old_path.unlink()
+            _note_touched(touched, archived, old_path)
         dest.write_text(dump_frontmatter(concept_meta, body), encoding="utf-8")
-        _archive_proposal(instance_root, proposal_path)
+        archived_proposal = _archive_proposal(instance_root, proposal_path)
+        _note_touched(touched, dest, archived_proposal, proposal_path)
         return dest
 
     dest = destination_for(concept_meta, instance_root)
+    from portable_context.bundle import restriction_of
+
+    if restriction_of(instance_root, dest, concept_meta).blocked:
+        raise BlockedProjectError(
+            f"refusing to apply: destination {dest} is denied or hidden"
+        )
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists() and not existing:
         occupying = parse_concept(dest)
@@ -403,11 +437,20 @@ def apply_proposal(
             label = occ_id if occ_id is not None else "a different file"
             raise ValueError(f"refusing to write: {dest} is occupied by {label}")
     dest.write_text(dump_frontmatter(concept_meta, body), encoding="utf-8")
-    _archive_proposal(instance_root, proposal_path)
+    archived_proposal = _archive_proposal(instance_root, proposal_path)
+    _note_touched(touched, dest, archived_proposal, proposal_path)
     return dest
 
 
-def _archive_proposal(instance_root: Path, proposal_path: Path) -> None:
+def _note_touched(touched: list[Path] | None, *paths: Path) -> None:
+    if touched is None:
+        return
+    for path in paths:
+        if path not in touched:
+            touched.append(path)
+
+
+def _archive_proposal(instance_root: Path, proposal_path: Path) -> Path:
     applied = instance_root / "inbox" / "applied"
     applied.mkdir(parents=True, exist_ok=True)
     target = applied / proposal_path.name
@@ -416,6 +459,7 @@ def _archive_proposal(instance_root: Path, proposal_path: Path) -> None:
         n += 1
         target = applied / f"{proposal_path.stem}-{n}{proposal_path.suffix}"
     shutil.move(str(proposal_path), str(target))
+    return target
 
 
 _INBOX_STEM = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{4})-(.*)$")
@@ -433,7 +477,9 @@ def _inbox_sort_key(path: Path) -> tuple[str, str, int]:
     return (stamp, rest, 0)
 
 
-def list_inbox(instance_root: Path, *, project: str | None = None) -> list[Path]:
+def list_inbox(
+    instance_root: Path, *, project: str | None = None, review: str | None = None
+) -> list[Path]:
     from portable_context.bundle import refuse_symlinks
 
     instance_root = Path(instance_root).expanduser()
@@ -447,11 +493,55 @@ def list_inbox(instance_root: Path, *, project: str | None = None) -> list[Path]
         for p in folder.glob("*.md")
         if p.is_file() and p.parent.name != "applied"
     ]
-    if project:
+    if project or review:
         filtered: list[Path] = []
         for path in items:
             meta, _body = split_frontmatter(path.read_text(encoding="utf-8"))
-            if str(meta.get("project") or "").strip() == project:
-                filtered.append(path)
+            if project and str(meta.get("project") or "").strip() != project:
+                continue
+            if review and str(meta.get("review") or "").strip() != review:
+                continue
+            filtered.append(path)
         items = filtered
     return sorted(items, key=_inbox_sort_key)
+
+
+def _proposal_matches(path: Path, ident: str) -> bool:
+    ident = ident.strip()
+    if not ident:
+        return False
+    if path.name == ident or path.stem == ident:
+        return True
+    ident_norm = ident.replace("\\", "/")
+    path_norm = str(path).replace("\\", "/")
+    if ident_norm == path_norm or ident_norm.endswith("/" + path.name):
+        return True
+    candidate = Path(ident).expanduser()
+    try:
+        if candidate.is_file() and candidate.resolve() == path.resolve():
+            return True
+    except OSError:
+        pass
+    meta, _body = split_frontmatter(path.read_text(encoding="utf-8"))
+    return str(meta.get("id") or "") == ident
+
+
+def set_review(instance_root: Path, ident: str, review: str) -> list[Path]:
+    """Mark one inbox proposal approved / rejected / pending. Does not apply.
+
+    ``ident`` may be a concept id, proposal filename, or path. Matching more
+    than one file is an error.
+    """
+    if review not in {"pending", "approved", "rejected"}:
+        raise ValueError("review must be pending, approved, or rejected")
+    matches = [path for path in list_inbox(instance_root) if _proposal_matches(path, ident)]
+    if not matches:
+        raise ValueError(f"no inbox proposal matching {ident!r}")
+    if len(matches) > 1:
+        listing = ", ".join(p.name for p in matches)
+        raise ValueError(f"{ident!r} matches more than one inbox proposal: {listing}")
+    path = matches[0]
+    meta, body = split_frontmatter(path.read_text(encoding="utf-8"))
+    meta["review"] = review
+    path.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    return [path]

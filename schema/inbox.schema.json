@@ -21,7 +21,10 @@
         "gemini",
         "chatgpt",
         "manual",
-        "distill"
+        "distill",
+        "mcp",
+        "sources",
+        "sync"
       ]
     },
     "session_id": { "type": "string" },
@@ -46,7 +49,7 @@
     "permalink": { "type": "string" },
     "status": {
       "type": "string",
-      "enum": ["active", "superseded", "expired", "draft"]
+      "enum": ["active", "superseded", "expired", "draft", "pending"]
     },
     "confidence": {
       "oneOf": [
@@ -83,6 +86,11 @@
       "items": { "type": "string" }
     },
     "privacy_guess": { "type": "string" },
-    "source_span": { "type": "string" }
+    "source_span": { "type": "string" },
+    "review": {
+      "type": "string",
+      "enum": ["pending", "approved", "rejected"],
+      "description": "Human review gate. Nightly sync applies only approved. Missing review is not approved."
+    }
   }
 }

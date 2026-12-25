@@ -184,12 +184,12 @@ def test_apply_all_continues_on_yaml_error(jordan: Path) -> None:
     inbox = jordan / "inbox"
     inbox.mkdir(parents=True, exist_ok=True)
     (inbox / "2020-01-02T0000-manual.md").write_text(
-        "---\ntype: [invalid\naction: add\nid: fact.bad-yaml\ntitle: X\n---\n.\n",
+        "---\ntype: [invalid\naction: add\nid: fact.bad-yaml\ntitle: X\nreview: approved\n---\n.\n",
         encoding="utf-8",
     )
     propose(
         jordan,
-        meta={"type": "fact", "id": "fact.apply-yaml-ok", "title": "Ok"},
+        meta={"type": "fact", "id": "fact.apply-yaml-ok", "title": "Ok", "review": "approved"},
         body="Fine body.\n",
         action="add",
     )

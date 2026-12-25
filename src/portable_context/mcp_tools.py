@@ -308,6 +308,11 @@ def read_note(
     raise FileNotFoundError(f"no note with permalink {token!r}")
 
 
+def _visible_project_slugs(root: Path, *, http: bool = False) -> list[str]:
+    """Same slugs ``list_projects`` would return for this transport."""
+    return [row["slug"] for row in list_projects(root, http=http)]
+
+
 def propose_update(
     instance_root: Path,
     *,
@@ -317,17 +322,24 @@ def propose_update(
     body: str,
     harness: str = "mcp",
     project: str | None = None,
+    http: bool = False,
 ) -> Path:
     """Write a schema-valid inbox proposal. Secrets/PII are redacted at write. Never applies."""
     root = _instance_root(instance_root)
-    if project and is_denied_slug(root, project):
-        raise PermissionError(f"project {project!r} is denied")
+    if project:
+        visible = _visible_project_slugs(root, http=http)
+        if project not in visible:
+            listing = ", ".join(visible) if visible else "(none)"
+            raise FileNotFoundError(
+                f"unknown project {project!r}; valid slugs: {listing}"
+            )
     meta = {
         "action": "add",
-        "harness": "manual" if harness == "mcp" else harness,
+        "harness": harness or "mcp",
         "type": type,
         "id": id,
         "title": title,
+        "review": "pending",
     }
     if project:
         meta["project"] = project

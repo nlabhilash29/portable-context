@@ -113,19 +113,15 @@ def clone_or_fetch(repo: str, dest: Path) -> None:
 def enabled_harnesses(instance_root: Path, requested: list[str] | None) -> list[str]:
     if requested:
         return list(requested)
-    import yaml
+    from portable_context.config import load_instance_config
 
-    cfg_path = instance_root / "context.yaml"
-    if cfg_path.is_file():
-        data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
-        harnesses = (data.get("harnesses") or {}) if isinstance(data, dict) else {}
-        enabled = [name for name, spec in harnesses.items() if (spec or {}).get("enabled") and name in SUPPORTED_HARNESSES]
-        if enabled:
-            return enabled
-        default = data.get("default_harness")
-        if default in SUPPORTED_HARNESSES:
-            return [default]
-    return ["cursor"]
+    cfg = load_instance_config(instance_root)
+    enabled = [name for name in cfg.harnesses if name in SUPPORTED_HARNESSES]
+    if enabled:
+        return enabled
+    if cfg.default_harness in SUPPORTED_HARNESSES:
+        return [cfg.default_harness]
+    return list(SUPPORTED_HARNESSES[:1] or ["cursor"])
 
 
 def pull(

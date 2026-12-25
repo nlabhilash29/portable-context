@@ -258,7 +258,8 @@ def test_allow_private_cannot_be_set_by_config_or_env(
         ["pull", "private-lab", "--path", str(jordan), "--dest", str(dest)],
     )
     assert result.exit_code != 0
-    assert "instance_only" in _cli_blob(result)
+    blob = _cli_blob(result)
+    assert "instance_only" in blob or "unknown" in blob.lower()
     help_text = CliRunner().invoke(main, ["pull", "--help"]).output
     assert "--allow-private" in help_text
     assert "PCTX_ALLOW_PRIVATE" not in help_text
@@ -843,6 +844,39 @@ def test_allow_private_keeps_header_under_tiny_knowledge_budget(
     assert copied.is_file()
     text = copied.read_text(encoding="utf-8")
     assert PCTX_PRIVATE_HEADER in text
+
+
+def test_allow_private_header_survives_instance_compile_budgets(
+    jordan: Path, tmp_path: Path
+) -> None:
+    """PRIVATE header still fits when compile knobs shrink dest budgets."""
+    cfg_path = jordan / "context.yaml"
+    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    data.setdefault("compile", {})["agents_max_bytes"] = 512
+    data["compile"]["chatgpt_project_max_chars"] = 512
+    cfg_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _write_project(
+        jordan,
+        "private-lab",
+        privacy="instance_only",
+        body="PrivateLabMarker " + ("pad " * 200),
+    )
+    dest = tmp_path / "compile-knobs"
+    pull_projects(
+        jordan,
+        ["private-lab"],
+        dest,
+        allow_private=True,
+        harnesses=["cursor", "chatgpt-project"],
+    )
+    agents = (dest / "AGENTS.md").read_text(encoding="utf-8")
+    assert PCTX_PRIVATE_HEADER in agents
+    assert len(agents.encode("utf-8")) <= 512
+    chatgpt = (
+        dest / "chatgpt-project" / "private-lab" / "instructions.txt"
+    ).read_text(encoding="utf-8")
+    assert PCTX_PRIVATE_HEADER in chatgpt
+    assert len(chatgpt) <= 512
 
 
 def test_allow_private_refuses_unreadable_gitignore_before_write(

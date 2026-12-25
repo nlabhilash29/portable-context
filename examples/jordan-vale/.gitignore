@@ -11,3 +11,5 @@ __pycache__/
 inbox/raw/*
 !inbox/raw/.gitkeep
 inbox/applied/
+sources.yaml
+sources.yaml.lock

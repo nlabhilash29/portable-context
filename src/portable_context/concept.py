@@ -95,10 +95,14 @@ def _stringify_dates(obj: Any) -> Any:
     return obj
 
 
+def normalize_body(body: str) -> str:
+    """Body as ``dump_frontmatter`` writes it (rstrip, then one trailing newline)."""
+    return (body or "").rstrip() + "\n"
+
+
 def dump_frontmatter(meta: dict[str, Any], body: str) -> str:
     dumped = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).rstrip()
-    body = body.rstrip() + "\n"
-    return f"---\n{dumped}\n---\n\n{body}"
+    return f"---\n{dumped}\n---\n\n{normalize_body(body)}"
 
 
 class ConceptParseError(ValueError):
