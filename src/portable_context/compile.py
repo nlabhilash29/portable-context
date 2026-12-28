@@ -48,15 +48,21 @@ def _first_sentences(body: str, max_chars: int = 280) -> str:
     return text[: max_chars - 1].rsplit(" ", 1)[0] + "…"
 
 
-def _bullets(body: str, limit: int = 6) -> list[str]:
-    items: list[str] = []
+def _full_body(body: str) -> list[str]:
+    """Every content line of an always-on concept: no headings, no Relations.
+
+    Identity, rules, preferences and lessons are never cut per entry. Only the
+    whole-file budget in ``_fit_budget`` may shorten CORE.
+    """
+    lines: list[str] = []
+    fenced = False
     for line in _core_body(body).splitlines():
-        stripped = line.strip()
-        if stripped.startswith(("- ", "* ", "+ ")):
-            items.append(stripped[2:].strip())
-        if len(items) >= limit:
-            break
-    return items
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        if not line.strip() or (not fenced and line.startswith("#")):
+            continue
+        lines.append(line.rstrip())
+    return lines
 
 
 def compile_core(instance: Instance) -> str:
@@ -122,7 +128,8 @@ def compile_core(instance: Instance) -> str:
     ]
     if identity:
         for c in identity:
-            lines.append(f"**{c.title}.** {_first_sentences(c.body, 320)}")
+            lines.append(f"### {c.title}")
+            lines.extend(_full_body(c.body))
             lines.append("")
     else:
         lines.append("_No identity facts yet. Add `profile/` files with `core: true`._")
@@ -131,10 +138,8 @@ def compile_core(instance: Instance) -> str:
     lines.extend(["## Standing rules", ""])
     if rules:
         for c in rules:
-            bullets = _bullets(c.body) or [_first_sentences(c.body, 200)]
             lines.append(f"### {c.title}")
-            for b in bullets[:5]:
-                lines.append(f"- {b}")
+            lines.extend(_full_body(c.body))
             lines.append("")
     else:
         lines.append("- _No standing rules yet._")
@@ -143,8 +148,9 @@ def compile_core(instance: Instance) -> str:
     lines.extend(["## Preferences (pinned)", ""])
     if prefs:
         for c in prefs:
-            lines.append(f"- **{c.title}:** {_first_sentences(c.body, 220)}")
-        lines.append("")
+            lines.append(f"### {c.title}")
+            lines.extend(_full_body(c.body))
+            lines.append("")
     else:
         lines.append("- _No pinned preferences._")
         lines.append("")
@@ -182,8 +188,9 @@ def compile_core(instance: Instance) -> str:
     if lessons:
         lines.extend(["## Lessons", ""])
         for c in lessons:
-            lines.append(f"- **{c.title}:** {_first_sentences(c.body, 180)}")
-        lines.append("")
+            lines.append(f"### {c.title}")
+            lines.extend(_full_body(c.body))
+            lines.append("")
 
     lines.extend(
         [
