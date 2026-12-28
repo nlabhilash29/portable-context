@@ -73,6 +73,7 @@ CRON_TO_WEEKDAY = {0: "sun", 1: "mon", 2: "tue", 3: "wed", 4: "thu", 5: "fri", 6
 KNOWN_TOP = frozenset(
     {
         "schema_version",
+        "framework",
         "framework_version",
         "name",
         "remote",
